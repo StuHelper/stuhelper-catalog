@@ -397,6 +397,19 @@ func (s *Service) List(ctx context.Context, f Filter) (page Page, err error) {
 	return out, err
 }
 func (s *Service) MyEnrollments(ctx context.Context, p Principal, school, course, term, after string, limit int) ([]Enrollment, error) {
+	return s.myEnrollments(ctx, p, school, course, term, after, limit, false)
+}
+
+// MyDisplayEnrollments resolves the public sports project for an owned class.
+func (s *Service) MyDisplayEnrollments(ctx context.Context, p Principal, school, course, term, after string, limit int) ([]Enrollment, error) {
+	scopedSchool, err := s.readScope(ctx, p, school)
+	if err != nil {
+		return nil, err
+	}
+	return s.myEnrollments(ctx, p, scopedSchool, course, term, after, limit, true)
+}
+
+func (s *Service) myEnrollments(ctx context.Context, p Principal, school, course, term, after string, limit int, projectSports bool) ([]Enrollment, error) {
 	if p.Subject == "" {
 		return nil, ErrForbidden
 	}
@@ -409,10 +422,10 @@ func (s *Service) MyEnrollments(ctx context.Context, p Principal, school, course
 		}
 	}
 	return withSchoolData(s, ctx, p, school, term, func(ctx context.Context, school string) ([]Enrollment, error) {
-		return s.readMyEnrollments(ctx, p, school, course, term, after, limit)
+		return s.readMyEnrollments(ctx, p, school, course, term, after, limit, projectSports)
 	})
 }
-func (s *Service) readMyEnrollments(ctx context.Context, p Principal, school, course, term, after string, limit int) ([]Enrollment, error) {
+func (s *Service) readMyEnrollments(ctx context.Context, p Principal, school, course, term, after string, limit int, projectSports bool) ([]Enrollment, error) {
 	if err := s.refreshOwn(ctx, p, school); err != nil {
 		return nil, err
 	}
@@ -420,7 +433,17 @@ func (s *Service) readMyEnrollments(ctx context.Context, p Principal, school, co
 	started := time.Now()
 	err := s.Repo.Transaction(ctx, func(t Transaction) error {
 		var e error
-		out, e = t.Enrollments(p.Subject, school, course, term, after, limit, enrollmentTermLimit(ctx))
+		read := t.Enrollments
+		if projectSports {
+			port, ok := t.(interface {
+				DisplayEnrollments(subject, school, course, term, after string, limit, through int) ([]Enrollment, error)
+			})
+			if !ok {
+				return ErrUnavailable
+			}
+			read = port.DisplayEnrollments
+		}
+		out, e = read(p.Subject, school, course, term, after, limit, enrollmentTermLimit(ctx))
 		return e
 	})
 	s.observeOwn(ctx, "enrollments.read", started, err)

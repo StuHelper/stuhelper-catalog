@@ -153,6 +153,28 @@ func TestDirectoryDisplayRulesProjectsCountsAndEnrollmentOwnership(t *testing.T)
 		t.Fatal("category alias", oldCategory, err)
 	}
 	student := c.Principal{Subject: "issuer:student"}
+	handler := httpapi.Handler{Service: s, Authenticate: func(*http.Request) (c.Principal, error) { return student, nil }}.Routes()
+	for _, tc := range []struct{ query, want string }{{"", "semester1"}, {"?project_sports=true", tt}} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/catalog/me/enrollments"+tc.query, nil))
+		var rows []c.Enrollment
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].CourseID != tc.want || rows[0].TermID != "z-boundary" || !slices.Equal(rows[0].TeacherIDs, []string{"sports-teacher-a"}) {
+			t.Fatalf("own course picker %q: status %d, want course %s, got %+v", tc.query, rec.Code, tc.want, rows)
+		}
+	}
+	for _, query := range []string{"?project_sports=1", "?project_sports=true&project_sports=false"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/catalog/me/enrollments"+query, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid display option %q: %d", query, rec.Code)
+		}
+	}
+	access := s.ReadAccess
+	s.ReadAccess = &readAccess{revoked: true}
+	if _, err := s.MyDisplayEnrollments(ctx, student, "school", "", "", "", 100); !errors.Is(err, c.ErrForbidden) {
+		t.Fatalf("revoked catalog access: %v", err)
+	}
+	s.ReadAccess = access
 	evidence, err := s.ReviewEnrollments(ctx, student, tt, "z-boundary", "", 100)
 	if err != nil || len(evidence) != 1 || evidence[0].CourseID != tt || !slices.Equal(evidence[0].TeacherIDs, []string{"sports-teacher-a"}) {
 		t.Fatal(evidence, err)

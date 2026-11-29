@@ -1,7 +1,7 @@
 ---
 type: spec
 status: Accepted
-updated: 2026-11-27
+updated: 2026-11-29
 ---
 
 # 结构化课表与日历
@@ -63,5 +63,7 @@ GET 和 PUT /api/v1/catalog/admin/schools/{school_id}/terms/{term_id}/timetable 
 学期排序未知的选课记录排除在个人读取范围之外。公开目录投影继续按自身规则隐藏无法解析、早于目录截止学期或没有可见开课的学期。
 
 排序键只在读取结果中补充，选课原始记录和导入请求继续使用原序列化格式。升级前的导入幂等回执可直接重放，导入入口拒绝提交只读排序字段。
+
+发布评课入口在本人选课请求中传入 `project_sports=true`。Catalog 核对目录读取资格，按当前目录中的来源课程、学期和教学班返回对应的体育项目 ID。缺少映射时保留来源课程 ID。客户端用公开目录确认详情可读后生成链接。
 
 选课和课表 HTTP 请求默认保持旧 Enrollment 结构，未请求排序字段时省略该字段。include_term_order 只接受单个 true 或 false，排列顺序始终采用结构化时间。
