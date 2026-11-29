@@ -1,6 +1,9 @@
 package postgres
 
-import c "github.com/StuHelper/stuhelper-catalog"
+import (
+	c "github.com/StuHelper/stuhelper-catalog"
+	"slices"
+)
 
 func (t *transaction) SummaryAliases(school, kind string) (map[string]string, error) {
 	query := `SELECT r.alias_id,r.canonical_id FROM catalog.redirects r
@@ -26,4 +29,38 @@ func (t *transaction) SummaryAliases(school, kind string) (map[string]string, er
 		}
 	}
 	return out, safe(rows.Err())
+}
+
+func (t *transaction) AliasesForTargets(school string, ids []string) (map[string][]string, error) {
+	groups := make(map[string][]string, len(ids))
+	for _, id := range ids {
+		groups[id] = []string{id}
+	}
+	query := `SELECT canonical_id,alias_id FROM catalog.redirects WHERE canonical_id=ANY($1::text[])`
+	args := []any{ids}
+	if t.projectionRead {
+		query = `SELECT r.canonical_id,r.alias_id FROM catalog.projection_heads h JOIN catalog.projection_aliases r ON r.version=h.version WHERE r.canonical_id=ANY($1::text[]) AND h.school_id=$2`
+		args = append(args, school)
+	}
+	rows, e := t.tx.QueryContext(t.ctx, query+" ORDER BY 1,2 LIMIT 100001", args...)
+	if e != nil {
+		return nil, safe(e)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var canonical, alias string
+		if e = rows.Scan(&canonical, &alias); e != nil {
+			return nil, safe(e)
+		}
+		if canonical != alias {
+			groups[canonical] = append(groups[canonical], alias)
+		}
+		if len(groups[canonical]) > 1000 {
+			return nil, c.ErrUnavailable
+		}
+	}
+	for _, group := range groups {
+		slices.Sort(group)
+	}
+	return groups, safe(rows.Err())
 }

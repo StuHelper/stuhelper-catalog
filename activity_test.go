@@ -3,6 +3,7 @@ package catalog_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
@@ -216,5 +217,64 @@ func TestActivityViewAliasesShareCanonicalDeduplication(t *testing.T) {
 	docs, _, e := repo.ActivitySnapshot(ctx, from, until, "", 100)
 	if e != nil || len(docs) != 1 || docs[0].Target.ID != "course" || docs[0].Metrics["views"] != 1 {
 		t.Fatal(docs, e)
+	}
+}
+
+type countedViewRepository struct {
+	*postgres.Repository
+	transactions int
+}
+
+func (r *countedViewRepository) Transaction(ctx context.Context, run func(c.Transaction) error) error {
+	r.transactions++
+	return r.Repository.Transaction(ctx, run)
+}
+func (r *countedViewRepository) ReadSnapshot(ctx context.Context, run func(c.Transaction) error) error {
+	r.transactions++
+	return r.Repository.ReadSnapshot(ctx, run)
+}
+func TestRepeatCourseViewSkipsTheCounterWriteTransaction(t *testing.T) {
+	svc, admin, in := fixture(t)
+	ctx := t.Context()
+	if _, e := svc.Import(ctx, admin, "seed", in); e != nil {
+		t.Fatal(e)
+	}
+	repo := &countedViewRepository{Repository: svc.Repo.(*postgres.Repository)}
+	svc.Repo = repo
+	svc.ReadAccess = viewAccess{}
+	actor := c.Principal{Subject: "test-reader"}
+	read := func() int {
+		before := repo.transactions
+		if _, e := svc.ReadSummary(ctx, actor, "course"); e != nil {
+			t.Fatal(e)
+		}
+		return repo.transactions - before
+	}
+	first, again := read(), read()
+	stats := svc.ViewMetrics()
+	if stats.Recorded != 1 || stats.Duplicates != 1 || again+1 != first {
+		t.Fatalf("first=%d repeat=%d metrics=%+v", first, again, stats)
+	}
+}
+
+func TestResolvePublicTargetsInOneScopedBatch(t *testing.T) {
+	svc, admin, in := fixture(t)
+	if _, e := svc.Import(t.Context(), admin, "seed", in); e != nil {
+		t.Fatal(e)
+	}
+	batch, ok := any(svc).(interface {
+		ResolvePublicBatch(context.Context, string, string, []string) (map[string]c.Resolution, error)
+	})
+	if !ok {
+		t.Fatal("no batch resolution for current public objects")
+	}
+	repo := &countedViewRepository{Repository: svc.Repo.(*postgres.Repository)}
+	svc.Repo = repo
+	got, e := batch.ResolvePublicBatch(t.Context(), "school", "course", []string{"course", "course"})
+	if e != nil || len(got) != 1 || got["course"].Object.ID != "course" || len(got["course"].IDs) != 1 || repo.transactions != 1 {
+		t.Fatalf("rows=%d transactions=%d err=%v", len(got), repo.transactions, e)
+	}
+	if _, e = batch.ResolvePublicBatch(t.Context(), "outside", "course", []string{"course"}); !errors.Is(e, c.ErrNotFound) {
+		t.Fatal("school scope", e)
 	}
 }

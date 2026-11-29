@@ -35,8 +35,19 @@ func (s *Service) recordView(ctx context.Context, p Principal, o Object) {
 	}
 	call, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
+	at := s.now()
+	if reader, ok := s.Repo.(interface {
+		HasRecordedView(context.Context, string, Object, time.Time) (bool, error)
+	}); ok {
+		// A failed optimization can still use the authoritative bounded write path.
+		recorded, err := reader.HasRecordedView(call, p.Subject, o, at)
+		if err == nil && recorded {
+			s.viewStats.duplicates.Add(1)
+			return
+		}
+	}
 	added := false
-	e := s.Repo.Transaction(call, func(t Transaction) error { var e error; added, e = t.RecordView(p.Subject, o, s.now()); return e })
+	e := s.Repo.Transaction(call, func(t Transaction) error { var e error; added, e = t.RecordView(p.Subject, o, at); return e })
 	if e != nil {
 		s.viewStats.failed.Add(1)
 		logger := s.ActivityLogger

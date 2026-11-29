@@ -13,6 +13,44 @@ import (
 	"time"
 )
 
+func viewToken(secret []byte, date, actor, kind, id string) string {
+	raw, _ := json.Marshal([]string{"catalog.view.v3", date, actor, kind, id})
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write(raw)
+	return fmt.Sprintf("%x", mac.Sum(nil))
+}
+
+// HasRecordedView checks the same daily token used by the insert. An alias
+// that changed since the public read must take the locked canonical write path.
+func (r *Repository) HasRecordedView(ctx context.Context, actor string, o m.Object, at time.Time) (bool, error) {
+	if actor == "" || len(actor) > 2048 || at.IsZero() {
+		return false, m.ErrInput
+	}
+	date := m.ActivityDate(at).Format(time.DateOnly)
+	var secret []byte
+	err := r.DB.QueryRowContext(ctx, `SELECT key FROM catalog.view_day_keys WHERE day=$1`, date).Scan(&secret)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, safe(err)
+	}
+	defer clear(secret)
+	if len(secret) != 32 {
+		return false, m.ErrUnavailable
+	}
+	predicate := "catalog.canonical($3)=$3"
+	if r.RequireDirectoryProjection && !m.TeacherMaintenanceRead(ctx) {
+		predicate = `COALESCE((SELECT a.canonical_id FROM catalog.projection_heads h JOIN catalog.projection_aliases a ON a.version=h.version WHERE h.school_id=$4 AND a.alias_id=$3),catalog.canonical($3))=$3`
+	}
+	args := []any{viewToken(secret, date, actor, o.Kind, o.ID), date, o.ID}
+	if r.RequireDirectoryProjection && !m.TeacherMaintenanceRead(ctx) {
+		args = append(args, o.SchoolID)
+	}
+	var exists bool
+	err = r.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog.view_dedup WHERE digest=$1 AND day=$2 AND day >= (SELECT before_day FROM catalog.view_retention WHERE singleton) AND `+predicate+")", args...).Scan(&exists)
+	return exists, safe(err)
+}
 func (t *transaction) RecordView(actor string, o m.Object, at time.Time) (bool, error) {
 	if actor == "" || len(actor) > 2048 || at.IsZero() {
 		return false, m.ErrInput
@@ -71,11 +109,7 @@ func (t *transaction) RecordView(actor string, o m.Object, at time.Time) (bool, 
 		return false, e
 	}
 	defer clear(secret)
-	// UTC tokens cannot determine whether the view belongs to this Beijing date.
-	raw, _ := json.Marshal([]string{"catalog.view.v3", date, actor, o.Kind, o.ID})
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write(raw)
-	key := fmt.Sprintf("%x", mac.Sum(nil))
+	key := viewToken(secret, date, actor, o.Kind, o.ID)
 	result, e := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.view_dedup(digest,day) VALUES($1,$2) ON CONFLICT DO NOTHING`, key, date)
 	if e != nil {
 		return false, safe(e)
