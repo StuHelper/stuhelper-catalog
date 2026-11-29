@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -226,6 +227,37 @@ func TestTeacherDirectoryKeepsAuthorizedMaintenanceOfHiddenTeachers(t *testing.T
 	}
 	if _, err := s.Read(ctx, p, "teacher5"); !errors.Is(err, c.ErrNotFound) {
 		t.Fatal("source import bypassed public marker", err)
+	}
+}
+
+func TestMaintenanceTeacherBatchPreservesScopeAndAliases(t *testing.T) {
+	s, p, _ := teacherDirectoryFixture(t)
+	ctx := t.Context()
+	ids := []string{"teacher4", "teacher", "teacher4"}
+	if rows, err := s.AdminResolveTeachers(ctx, c.Principal{Subject: "reader"}, "school", ids); !errors.Is(err, c.ErrForbidden) || rows != nil {
+		t.Fatalf("unprivileged batch: %v", err)
+	}
+	if rows, err := s.AdminResolveTeachers(ctx, p, "outside", ids); !errors.Is(err, c.ErrForbidden) || rows != nil {
+		t.Fatalf("outside school: %v", err)
+	}
+	if rows, err := s.ResolvePublicBatch(ctx, "school", "teacher", ids); !errors.Is(err, c.ErrNotFound) || rows != nil {
+		t.Fatalf("public read of hidden teacher: %v", err)
+	}
+	got, err := s.AdminResolveTeachers(ctx, p, "school", ids)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("authorized batch size=%d err=%v", len(got), err)
+	}
+	for _, id := range ids {
+		want, err := s.AdminResolution(ctx, p, id)
+		if err != nil || !reflect.DeepEqual(got[id], want) {
+			t.Fatalf("batch differs from single lookup for %s: %v", id, err)
+		}
+	}
+	if rows, err := s.AdminResolveTeachers(ctx, p, "school", []string{"teacher", "missing"}); !errors.Is(err, c.ErrNotFound) || rows != nil {
+		t.Fatalf("partial batch: %v", err)
+	}
+	if _, err := s.AdminResolveTeachers(ctx, p, "school", make([]string, 101)); !errors.Is(err, c.ErrInput) {
+		t.Fatalf("oversized batch: %v", err)
 	}
 }
 
