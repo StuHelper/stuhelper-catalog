@@ -27,3 +27,64 @@ func (s *Service) SummaryAliases(ctx context.Context, school, kind string) (map[
 	})
 	return out, err
 }
+
+// ResolvePublicBatch resolves current objects and their historical IDs on the
+// same catalog snapshot. Missing, inactive and other-school objects are hidden.
+func (s *Service) ResolvePublicBatch(ctx context.Context, school, kind string, ids []string) (map[string]Resolution, error) {
+	if !ValidID(school) || !slices.Contains([]string{"course", "teacher", "term"}, kind) || len(ids) == 0 || len(ids) > 100 {
+		return nil, ErrInput
+	}
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	for _, id := range ids {
+		if !ValidID(id) {
+			return nil, ErrInput
+		}
+	}
+	repo, ok := s.Repo.(interface {
+		ReadSnapshot(context.Context, func(Transaction) error) error
+	})
+	if !ok {
+		return nil, ErrUnavailable
+	}
+	out := make(map[string]Resolution, len(ids))
+	err := repo.ReadSnapshot(ctx, func(tx Transaction) error {
+		objs, err := tx.Lookup(ids)
+		if err != nil {
+			return err
+		}
+		if len(objs) != len(ids) {
+			return ErrNotFound
+		}
+		canonical := make([]string, 0, len(objs))
+		for _, o := range objs {
+			if o.SchoolID != school || o.Kind != kind || o.Inactive {
+				return ErrNotFound
+			}
+			id := o.CanonicalID
+			if id == "" {
+				id = o.ID
+			}
+			canonical = append(canonical, id)
+		}
+		port, ok := tx.(interface {
+			AliasesForTargets(string, []string) (map[string][]string, error)
+		})
+		if !ok {
+			return ErrUnavailable
+		}
+		groups, err := port.AliasesForTargets(school, canonical)
+		if err != nil {
+			return err
+		}
+		for i, o := range objs {
+			out[o.ID] = Resolution{Object: o, IDs: groups[canonical[i]]}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -6,6 +6,7 @@ import (
 )
 
 type SchoolDataScope struct {
+	Fence               string
 	SchoolID            string
 	ThroughTermOrderKey int
 }
@@ -25,6 +26,12 @@ func enrollmentTermLimit(ctx context.Context) int {
 }
 
 func withSchoolData[T any](s *Service, ctx context.Context, p Principal, school, term string, read func(context.Context, string) (T, error)) (T, error) {
+	return withPreparedSchoolData(s, ctx, p, school, term, nil, read)
+}
+
+// Only public catalog work may run between the two grant checks. Personal
+// sources and writes remain in the final serialized callback.
+func withPreparedSchoolData[T any](s *Service, ctx context.Context, p Principal, school, term string, prepare func(context.Context, string) error, read func(context.Context, string) (T, error)) (T, error) {
 	var zero, result T
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -35,16 +42,12 @@ func withSchoolData[T any](s *Service, ctx context.Context, p Principal, school,
 	if s.SchoolDataAccess == nil {
 		return zero, ErrForbidden
 	}
-	err := s.SchoolDataAccess.WithSchoolData(ctx, p.Subject, func(authorized context.Context, scope SchoolDataScope) error {
-		if !ValidID(scope.SchoolID) || school != "" && scope.SchoolID != school || scope.ThroughTermOrderKey < FirstTermOrderKey() ||
-			scope.ThroughTermOrderKey > 22003 || scope.ThroughTermOrderKey%10 < 1 || scope.ThroughTermOrderKey%10 > 3 {
-			return ErrForbidden
-		}
+	checkPublic := func(ctx context.Context, scope SchoolDataScope) error {
 		if term != "" {
 			if !ValidID(term) {
 				return ErrInput
 			}
-			if err := s.Repo.Transaction(authorized, func(tx Transaction) error {
+			if err := s.Repo.Transaction(ctx, func(tx Transaction) error {
 				order, err := tx.SchoolTermOrder(scope.SchoolID, term)
 				if errors.Is(err, ErrNotFound) || err == nil && (order < FirstTermOrderKey() || order > scope.ThroughTermOrderKey) {
 					return ErrForbidden
@@ -54,13 +57,46 @@ func withSchoolData[T any](s *Service, ctx context.Context, p Principal, school,
 				return err
 			}
 		}
+		if prepare != nil {
+			return prepare(ctx, scope.SchoolID)
+		}
+		return nil
+	}
+	readPersonal := func(ctx context.Context, scope SchoolDataScope) error {
 		var err error
-		authorized = context.WithValue(authorized, schoolDataScopeKey{}, scope.ThroughTermOrderKey)
-		result, err = read(authorized, scope.SchoolID)
+		result, err = read(context.WithValue(ctx, schoolDataScopeKey{}, scope.ThroughTermOrderKey), scope.SchoolID)
 		return err
+	}
+	var pending SchoolDataScope
+	err := s.SchoolDataAccess.WithSchoolData(ctx, p.Subject, func(authorized context.Context, scope SchoolDataScope) error {
+		if !ValidID(scope.SchoolID) || school != "" && school != scope.SchoolID || scope.ThroughTermOrderKey < FirstTermOrderKey() || scope.ThroughTermOrderKey > 22003 || scope.ThroughTermOrderKey%10 < 1 || scope.ThroughTermOrderKey%10 > 3 {
+			return ErrForbidden
+		}
+		if scope.Fence != "" && (term != "" || prepare != nil) {
+			pending = scope
+			return nil
+		}
+		if e := checkPublic(authorized, scope); e != nil {
+			return e
+		}
+		return readPersonal(authorized, scope)
 	})
 	if err != nil {
 		return zero, err
+	}
+	if pending.Fence != "" {
+		if err = checkPublic(ctx, pending); err != nil {
+			return zero, err
+		}
+		err = s.SchoolDataAccess.WithSchoolData(ctx, p.Subject, func(authorized context.Context, current SchoolDataScope) error {
+			if current != pending {
+				return ErrForbidden
+			}
+			return readPersonal(authorized, current)
+		})
+		if err != nil {
+			return zero, err
+		}
 	}
 	return result, nil
 }

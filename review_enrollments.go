@@ -16,38 +16,23 @@ func (s *Service) ReviewEnrollments(ctx context.Context, p Principal, course, te
 	if limit < 1 || limit > 100 {
 		return nil, ErrInput
 	}
-	return withSchoolData(s, ctx, p, "", term, func(ctx context.Context, school string) ([]Enrollment, error) {
-		return s.readReviewEnrollments(ctx, p, school, course, term, after, limit)
-	})
+	return s.scopedReviewEnrollments(ctx, p, course, term, after, limit, false)
 }
 
 // ReviewEnrollmentSnapshot reads the entire matching set from one refresh and
 // one enrollment query. A missing source or an oversized result is inconclusive.
 func (s *Service) ReviewEnrollmentSnapshot(ctx context.Context, p Principal, course, term string) ([]Enrollment, error) {
-	return withSchoolData(s, ctx, p, "", term, func(ctx context.Context, school string) ([]Enrollment, error) {
-		if s.EnrollmentSource == nil {
-			return nil, ErrUnavailable
-		}
-		rows, err := s.readReviewEnrollments(ctx, p, school, course, term, "", 1001)
-		if len(rows) > 1000 {
-			return nil, ErrUnavailable
-		}
-		return rows, err
-	})
+	return s.scopedReviewEnrollments(ctx, p, course, term, "", 1001, true)
 }
-func (s *Service) readReviewEnrollments(ctx context.Context, p Principal, school string, course, term, after string, limit int) ([]Enrollment, error) {
-	if p.Subject == "" {
-		return nil, ErrUnauthenticated
-	}
-	if !ValidID(course) || (term != "" && !ValidID(term)) || (after != "" && !ValidID(after)) {
-		return nil, ErrInput
-	}
-	if err := s.refreshOwn(ctx, p, school); err != nil {
-		return nil, err
-	}
-	var out []Enrollment
-	err := s.Repo.Transaction(ctx, func(t Transaction) error {
-		target, err := t.PublicObject(course)
+
+func (s *Service) scopedReviewEnrollments(ctx context.Context, p Principal, course, term, after string, limit int, snapshot bool) ([]Enrollment, error) {
+	var target Object
+	prepare := func(ctx context.Context, school string) error {
+		if !ValidID(course) || (after != "" && !ValidID(after)) {
+			return ErrInput
+		}
+		var err error
+		target, err = s.Get(ctx, course)
 		if err != nil {
 			return err
 		}
@@ -57,18 +42,34 @@ func (s *Service) readReviewEnrollments(ctx context.Context, p Principal, school
 		if target.Kind != "course" {
 			return ErrNotFound
 		}
-		if target.CourseType != "sports_project" {
-			out, err = t.Enrollments(p.Subject, target.SchoolID, course, term, after, limit, enrollmentTermLimit(ctx))
+		return nil
+	}
+	return withPreparedSchoolData(s, ctx, p, "", term, prepare, func(ctx context.Context, school string) ([]Enrollment, error) {
+		if snapshot && s.EnrollmentSource == nil {
+			return nil, ErrUnavailable
+		}
+		if err := s.refreshOwn(ctx, p, school); err != nil {
+			return nil, err
+		}
+		var out []Enrollment
+		err := s.Repo.Transaction(ctx, func(t Transaction) error {
+			var err error
+			if target.CourseType != "sports_project" {
+				out, err = t.Enrollments(p.Subject, school, course, term, after, limit, enrollmentTermLimit(ctx))
+				return err
+			}
+			port, ok := t.(ReviewEnrollmentTransaction)
+			if !ok {
+				return ErrUnavailable
+			}
+			out, err = port.ReviewEnrollments(p.Subject, school, target.ID, term, after, limit, enrollmentTermLimit(ctx))
 			return err
+		})
+		if snapshot && len(out) > 1000 {
+			return nil, ErrUnavailable
 		}
-		port, ok := t.(ReviewEnrollmentTransaction)
-		if !ok {
-			return ErrUnavailable
-		}
-		out, err = port.ReviewEnrollments(p.Subject, target.SchoolID, target.ID, term, after, limit, enrollmentTermLimit(ctx))
-		return err
+		return out, err
 	})
-	return out, err
 }
 
 const maxReviewCandidates = 1000
