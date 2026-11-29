@@ -2767,6 +2767,9 @@ type MyEnrollmentsParams struct {
 
 	// IncludeTermOrder 在选课对象中返回 term_order_key。默认 false，保留旧客户端的封闭 Enrollment 结构。返回顺序始终按结构化时间倒序。
 	IncludeTermOrder *bool `form:"include_term_order,omitempty" json:"include_term_order,omitempty"`
+
+	// ProjectSports 为选课入口解析体育项目。需要当前目录读取资格。课程、学期和教学班与已发布映射一致时，course_id 返回可见项目 ID。其余记录保留规范来源 ID。调用方通过目录查询确认课程当前可打开。分页、来源课程筛选及原始证据保持原有语义。
+	ProjectSports *bool `form:"project_sports,omitempty" json:"project_sports,omitempty"`
 }
 
 // MyCatalogReferencesParams defines parameters for MyCatalogReferences.
@@ -6701,6 +6704,18 @@ func NewMyEnrollmentsRequest(server string, params *MyEnrollmentsParams) (*http.
 		if params.IncludeTermOrder != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include_term_order", *params.IncludeTermOrder, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ProjectSports != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "project_sports", *params.ProjectSports, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
