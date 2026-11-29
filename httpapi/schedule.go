@@ -21,7 +21,7 @@ func (h Handler) scheduleRoutes(m *http.ServeMux) {
 			respond(w, nil, e)
 			return
 		}
-		includeOrder, e := termOrderRequested(r)
+		includeOrder, e := boolQuery(r, "include_term_order")
 		if e != nil {
 			respond(w, nil, e)
 			return

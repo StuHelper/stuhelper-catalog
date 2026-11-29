@@ -322,18 +322,36 @@ func (t *transaction) SaveEnrollment(v catalog.Enrollment) error {
 	return t.save(`INSERT INTO catalog.enrollments(id,subject,school_id,course_id,term_id,active,data) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id,term_id=excluded.term_id,active=excluded.active,data=excluded.data`, v, v.ID, v.Subject, v.SchoolID, v.CourseID, v.TermID, v.Active)
 }
 func (t *transaction) Enrollments(subject, school, course, term, after string, limit, through int) ([]catalog.Enrollment, error) {
+	return t.enrollments(subject, school, course, term, after, limit, through, false)
+}
+
+func (t *transaction) DisplayEnrollments(subject, school, course, term, after string, limit, through int) ([]catalog.Enrollment, error) {
+	return t.enrollments(subject, school, course, term, after, limit, through, t.projectionRead)
+}
+
+func (t *transaction) enrollments(subject, school, course, term, after string, limit, through int, projectSports bool) ([]catalog.Enrollment, error) {
+	courseExpr := "catalog.canonical(owned.course_id)"
+	join := ""
+	if projectSports {
+		join = ` LEFT JOIN catalog.projection_heads h ON h.school_id=owned.school_id
+ LEFT JOIN catalog.projection_sports_classes m ON m.version=h.version AND m.reason=''
+ AND m.class_id=catalog.canonical(owned.data->>'class_id') AND m.source_course_id=catalog.canonical(owned.course_id)
+ AND m.term_id=catalog.canonical(owned.term_id)
+ LEFT JOIN catalog.projection_objects target ON target.version=h.version AND target.id=m.project_id AND target.kind='course' AND target.visible`
+		courseExpr = "COALESCE(target.id,catalog.canonical(owned.course_id))"
+	}
 	// Resolve the cursor inside the owner's authorized and filtered set.
 	return list[catalog.Enrollment](t, `WITH owned AS MATERIALIZED (
  SELECT e.*,tr.sort_key AS term_order_key
  FROM catalog.enrollments e JOIN catalog.term_orders tr ON tr.id=catalog.canonical(e.term_id) AND tr.school_id=e.school_id
  WHERE e.subject=$1 AND e.active AND e.school_id=$2 AND tr.sort_key BETWEEN $8 AND $7
  AND ($3='' OR catalog.canonical(e.course_id)=catalog.canonical($3)) AND ($4='' OR catalog.canonical(e.term_id)=catalog.canonical($4))
- ) SELECT data || jsonb_build_object('term_order_key',term_order_key,'course_id',catalog.canonical(course_id),
+ ) SELECT owned.data || jsonb_build_object('term_order_key',term_order_key,'course_id',`+courseExpr+`,
  'teacher_ids',(SELECT COALESCE(jsonb_agg(DISTINCT catalog.canonical(value)),'[]'::jsonb)
- FROM jsonb_array_elements_text(COALESCE(NULLIF(data->'teacher_ids','null'::jsonb),'[]'::jsonb))))
- FROM owned WHERE $5='' OR (term_order_key<(SELECT term_order_key FROM owned WHERE id=$5)
- OR (term_order_key=(SELECT term_order_key FROM owned WHERE id=$5) AND id>$5))
- ORDER BY term_order_key DESC,id LIMIT $6`, subject, school, course, term, after, limit, through, catalog.FirstTermOrderKey())
+ FROM jsonb_array_elements_text(COALESCE(NULLIF(owned.data->'teacher_ids','null'::jsonb),'[]'::jsonb))))
+ FROM owned`+join+` WHERE $5='' OR (term_order_key<(SELECT term_order_key FROM owned WHERE id=$5)
+ OR (term_order_key=(SELECT term_order_key FROM owned WHERE id=$5) AND owned.id>$5))
+ ORDER BY term_order_key DESC,owned.id LIMIT $6`, subject, school, course, term, after, limit, through, catalog.FirstTermOrderKey())
 }
 
 func (t *transaction) Replay(key string) (catalog.Replay, error) {

@@ -288,12 +288,21 @@ func (h Handler) enrollments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	includeOrder, e := termOrderRequested(r)
+	includeOrder, e := boolQuery(r, "include_term_order")
 	if e != nil {
 		respond(w, nil, e)
 		return
 	}
-	v, e := h.Service.MyEnrollments(r.Context(), p, q.Get("school_id"), q.Get("course_id"), q.Get("term_id"), q.Get("after"), n)
+	projectSports, e := boolQuery(r, "project_sports")
+	if e != nil {
+		respond(w, nil, e)
+		return
+	}
+	read := h.Service.MyEnrollments
+	if projectSports {
+		read = h.Service.MyDisplayEnrollments
+	}
+	v, e := read(r.Context(), p, q.Get("school_id"), q.Get("course_id"), q.Get("term_id"), q.Get("after"), n)
 	if !includeOrder {
 		for i := range v {
 			v[i].TermOrderKey = nil
@@ -302,8 +311,8 @@ func (h Handler) enrollments(w http.ResponseWriter, r *http.Request) {
 	respond(w, v, e)
 }
 
-func termOrderRequested(r *http.Request) (bool, error) {
-	values, ok := r.URL.Query()["include_term_order"]
+func boolQuery(r *http.Request, name string) (bool, error) {
+	values, ok := r.URL.Query()[name]
 	if !ok {
 		return false, nil
 	}

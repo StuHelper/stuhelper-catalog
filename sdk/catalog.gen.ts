@@ -2294,6 +2294,8 @@ export interface operations {
                 limit?: number;
                 /** @description 在选课对象中返回 term_order_key。默认 false，保留旧客户端的封闭 Enrollment 结构。返回顺序始终按结构化时间倒序。 */
                 include_term_order?: boolean;
+                /** @description 为选课入口解析体育项目。需要当前目录读取资格。课程、学期和教学班与已发布映射一致时，course_id 返回可见项目 ID。其余记录保留规范来源 ID。调用方通过目录查询确认课程当前可打开。分页、来源课程筛选及原始证据保持原有语义。 */
+                project_sports?: boolean;
             };
             header?: never;
             path?: never;
