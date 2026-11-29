@@ -215,6 +215,8 @@ scenario_tests:
   CAT-ACTIVITY-01:
     - postgres/activity_test.go#TestActivitySnapshotSchemaRollbackAndBoundedCleanup
     - activity_test.go#TestActivityViewsDeduplicateConcurrentReadersAndDoNotBreakDetails
+    - activity_test.go#TestResolvePublicTargetsInOneScopedBatch
+    - activity_test.go#TestRepeatCourseViewSkipsTheCounterWriteTransaction
     - activity_test.go#TestActivityViewFailureTelemetryAndBoundedDedupRetention
     - activity_test.go#TestActivityViewAliasesShareCanonicalDeduplication
     - outbox_delivery_test.go#TestBoundedPruningHostAllowlistAndOperationalMetrics
@@ -268,6 +270,7 @@ scenario_tests:
     - operations_test.go#TestImportPreviewSingleTransactionManualFieldAndSameRevisionConflict
   AE-ACCESS-05:
     - references_test.go#TestOwnEnrollmentNamesSurviveAdmissionExpiryWithoutPublicDetails
+    - school_data_fence_test.go#TestRevocationDuringPublicTermLookupDiscardsReadBeforePersonalRefresh
     - content_test.go#TestContentReadAdmissionCoversEveryHTTPReadAndPreservesOwnEnrollment
   AE-ACCESS-06:
     - content_test.go#TestContentReadAdmissionCoversEveryHTTPReadAndPreservesOwnEnrollment

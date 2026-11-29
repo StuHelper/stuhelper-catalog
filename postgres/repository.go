@@ -100,8 +100,16 @@ func safe(e error) error {
 	return catalog.ErrUnavailable
 }
 func (r *Repository) Transaction(ctx context.Context, run func(catalog.Transaction) error) error {
+	return r.transaction(ctx, nil, run)
+}
+
+func (r *Repository) ReadSnapshot(ctx context.Context, run func(catalog.Transaction) error) error {
+	return r.transaction(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, run)
+}
+
+func (r *Repository) transaction(ctx context.Context, opts *sql.TxOptions, run func(catalog.Transaction) error) error {
 	start := time.Now()
-	tx, e := r.DB.BeginTx(ctx, nil)
+	tx, e := r.DB.BeginTx(ctx, opts)
 	if e != nil || time.Since(start) >= 300*time.Millisecond {
 		stats := r.DB.Stats()
 		reason := "slow"
