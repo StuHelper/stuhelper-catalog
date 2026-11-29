@@ -31,6 +31,23 @@ func (s *Service) SummaryAliases(ctx context.Context, school, kind string) (map[
 // ResolvePublicBatch resolves current objects and their historical IDs on the
 // same catalog snapshot. Missing, inactive and other-school objects are hidden.
 func (s *Service) ResolvePublicBatch(ctx context.Context, school, kind string, ids []string) (map[string]Resolution, error) {
+	return s.resolveBatch(ctx, school, kind, ids)
+}
+
+// AdminResolveTeachers resolves active teachers, including unlisted records, for
+// an authorized maintainer. Results are keyed by requested ID. A missing or
+// out-of-scope teacher fails the whole batch without returning partial results.
+func (s *Service) AdminResolveTeachers(ctx context.Context, p Principal, school string, ids []string) (map[string]Resolution, error) {
+	if err := maintainRead(p); err != nil {
+		return nil, err
+	}
+	if !allowed(p, school) {
+		return nil, ErrForbidden
+	}
+	return s.resolveBatch(teacherMaintenanceContext(ctx), school, "teacher", ids)
+}
+
+func (s *Service) resolveBatch(ctx context.Context, school, kind string, ids []string) (map[string]Resolution, error) {
 	if !ValidID(school) || !slices.Contains([]string{"course", "teacher", "term"}, kind) || len(ids) == 0 || len(ids) > 100 {
 		return nil, ErrInput
 	}

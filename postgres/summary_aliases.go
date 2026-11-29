@@ -42,6 +42,15 @@ func (t *transaction) AliasesForTargets(school string, ids []string) (map[string
 		query = `SELECT r.canonical_id,r.alias_id FROM catalog.projection_heads h JOIN catalog.projection_aliases r ON r.version=h.version WHERE r.canonical_id=ANY($1::text[]) AND h.school_id=$2`
 		args = append(args, school)
 	}
+	if c.TeacherMaintenanceRead(t.ctx) {
+		// Maintenance lookup prefers source objects and falls back to the
+		// school's active projection for objects absent from the source.
+		query += ` UNION ALL SELECT r.canonical_id,r.alias_id
+ FROM catalog.projection_heads h JOIN catalog.projection_aliases r ON r.version=h.version
+ WHERE h.school_id=$2 AND r.canonical_id=ANY($1::text[])
+ AND NOT EXISTS (SELECT 1 FROM catalog.objects o WHERE o.id=r.canonical_id)`
+		args = append(args, school)
+	}
 	rows, e := t.tx.QueryContext(t.ctx, query+" ORDER BY 1,2 LIMIT 100001", args...)
 	if e != nil {
 		return nil, safe(e)
