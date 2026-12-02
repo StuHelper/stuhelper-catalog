@@ -280,7 +280,7 @@ func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy,
 	return out, nil
 }
 
-const projectionFormat = 1
+const projectionFormat = 2
 
 var projectionSteps = strings.Split(projectionBuildSQL, "-- step\n")
 
@@ -523,8 +523,8 @@ func (t *transaction) validateProjection(school string, out *c.ProjectionReport)
 }
 
 func (t *transaction) publishProjectionDocuments(school string, version int64, at time.Time) error {
-	// Unchanged documents retain their search revision. A visibility or title
-	// change receives the generation revision and its outbox event atomically.
+	// Unchanged documents retain their search revision. A search-visible change
+	// receives the generation revision and its outbox event atomically.
 	_, err := t.tx.ExecContext(t.ctx, `UPDATE catalog.projection_documents n SET data=old.data
  FROM catalog.projection_heads h JOIN catalog.projection_documents old ON old.version=h.version
  WHERE h.school_id=$1 AND n.version=$2 AND n.id=old.id AND (n.data-'revision'-'at')=(old.data-'revision'-'at')`, school, version)
@@ -543,7 +543,7 @@ func (t *transaction) publishProjectionDocuments(school string, version int64, a
 		for _, d := range docs {
 			id := fmt.Sprintf("projection:%d:%s", version, d.Target.ID)
 			if err := t.saveEnvelope(c.Envelope{SpecVersion: "1.0", ID: id, Source: "catalog", Type: "catalog.discovery.v1", Subject: d.Target.ID, Time: at,
-				Data: c.ResultData{EnglishName: d.EnglishName, FormerCodes: d.FormerCodes, FormerNames: d.FormerNames, Revision: d.Revision, Target: &d.Target, Title: &d.Title, SchoolID: &d.SchoolID, Visible: &d.Visible, Code: d.Code, Aliases: d.Aliases, Ratings: &d.Ratings, At: &d.At}}); err != nil {
+				Data: c.ResultData{EnglishName: d.EnglishName, FormerCodes: d.FormerCodes, FormerNames: d.FormerNames, TeacherIDs: d.TeacherIDs, Revision: d.Revision, Target: &d.Target, Title: &d.Title, SchoolID: &d.SchoolID, Visible: &d.Visible, Code: d.Code, Aliases: d.Aliases, Ratings: &d.Ratings, At: &d.At}}); err != nil {
 				return err
 			}
 		}

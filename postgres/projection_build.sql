@@ -164,11 +164,14 @@ SELECT $2,o.id,jsonb_build_object('target',jsonb_build_object('source','catalog'
  'former_codes',CASE WHEN o.kind='course' AND o.visible THEN COALESCE(o.data->'former_codes','[]'::jsonb) ELSE '[]'::jsonb END,
  'former_names',CASE WHEN o.kind='course' AND o.visible THEN COALESCE(o.data->'former_names','[]'::jsonb) ELSE '[]'::jsonb END,
  'ratings','[0,0,0,0,0]'::jsonb,'at',g.built_at)
+ || CASE WHEN teachers.teacher_ids IS NOT NULL AND o.kind='course' AND o.visible
+         THEN jsonb_build_object('teacher_ids',teachers.teacher_ids) ELSE '{}'::jsonb END
 FROM catalog.projection_objects o JOIN catalog.projection_generations g ON g.version=$2
+LEFT JOIN catalog.projection_discovery_teachers($2) teachers ON teachers.course_id=o.id
 WHERE o.version=$2 AND o.kind IN('school','course','teacher');
 -- step
 INSERT INTO catalog.projection_documents(version,id,data)
-SELECT $2,old.id,old.data || jsonb_build_object('revision',$2,'title','','visible',false,'code','','aliases','[]'::jsonb,'english_name','','former_codes','[]'::jsonb,'former_names','[]'::jsonb,'at',g.built_at)
+SELECT $2,old.id,(old.data-'teacher_ids') || jsonb_build_object('revision',$2,'title','','visible',false,'code','','aliases','[]'::jsonb,'english_name','','former_codes','[]'::jsonb,'former_names','[]'::jsonb,'at',g.built_at)
 FROM catalog.projection_heads h JOIN catalog.projection_documents old ON old.version=h.version
 JOIN catalog.projection_generations g ON g.version=$2
 WHERE h.school_id=$1 AND NOT EXISTS(SELECT 1 FROM catalog.projection_documents n WHERE n.version=$2 AND n.id=old.id);
