@@ -104,6 +104,9 @@ func TestTeacherHomepagePostgresProjectionAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := teacherHomepagePostgresSnapshot(t, s, p)
+	const biography = "Consult the Synthetic lab or reach the office at 555 0100."
+	const maskedBiography = "Consult the \uE000 or reach the office at \uE000."
+	in.Sites[0].Profile.Biography = biography
 	if counts := publishTeacherHomepagePostgresSnapshot(t, s, p, "initial", in).Counts; counts.Official != 1 || counts.Eligible != 2 {
 		t.Fatalf("initial published projection: %+v", counts)
 	}
@@ -114,7 +117,7 @@ func TestTeacherHomepagePostgresProjectionAndAdmission(t *testing.T) {
 	}
 	profile := teacher.TeacherHomepage
 	if profile.Email != "\uE000" || profile.Phone != "\uE000" ||
-		profile.OfficeLocation != "\uE000" || profile.HireDate != "2023-08" ||
+		profile.OfficeLocation != "\uE000" || profile.HireDate != "2023-08" || profile.Biography != maskedBiography ||
 		len(profile.Sections) != 1 || profile.Sections[0].Text != "Synthetic publication" ||
 		len(profile.Fields) != 1 || profile.Fields[0].Value != "A field from the website" ||
 		profile.Photo == nil || profile.Photo.Width != 2 || profile.Photo.Height != 3 {
@@ -122,9 +125,19 @@ func TestTeacherHomepagePostgresProjectionAndAdmission(t *testing.T) {
 	}
 	summary, err := s.ReadSummaryWithTeacherHomepage(ctx, p, "official")
 	if err != nil || summary.Object.TeacherHomepage == nil || summary.Object.TeacherHomepage.Photo == nil ||
-		summary.Object.TeacherHomepage.Photo.URL != profile.Photo.URL || summary.Object.Biography != directoryTitle ||
+		summary.Object.TeacherHomepage.Photo.URL != profile.Photo.URL || summary.Object.TeacherHomepage.Biography != maskedBiography ||
+		summary.Object.Biography != directoryTitle ||
 		summary.Department == nil || summary.Department.ID != "dept" {
 		t.Fatalf("homepage lost from learner summary: %+v %v", summary, err)
+	}
+	initial, err := s.ReadTeacherHomepage(ctx, p, "official")
+	if err != nil || !initial.ContactsAvailable || initial.Profile == nil || initial.Profile.Biography != maskedBiography {
+		t.Fatalf("default homepage did not mask repeated contacts: %+v %v", initial, err)
+	}
+	revealed, err := s.ReadTeacherHomepageWithContacts(ctx, p, "official")
+	if err != nil || revealed.Profile == nil || revealed.Profile.Biography != biography || revealed.Profile.Phone != "555-0100" ||
+		revealed.Profile.OfficeLocation != "Synthetic lab" {
+		t.Fatalf("explicit reveal did not return current permitted values: %+v %v", revealed, err)
 	}
 	page, err := s.ReadList(ctx, p, c.Filter{Kind: "teacher", Limit: 20})
 	if err != nil || len(page.Items) != 2 {

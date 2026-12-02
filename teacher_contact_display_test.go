@@ -28,3 +28,22 @@ func TestTeacherHomepageInlineContactMarker(t *testing.T) {
 		t.Fatal("fabricated contact", empty)
 	}
 }
+
+func TestTeacherHomepageMasksKnownContactCopiesInProse(t *testing.T) {
+	const marker = "\uE000"
+	p := newHomepagePresentation(TeacherHomepageControls{PageVisibility: TeacherHomepageVisible}, TeacherHomepageAllowlist{Fields: defaultTeacherHomepageAllowlist()})
+	source := &TeacherHomepage{
+		Phone: "010-55550121", OfficeLocation: "样例楼 B312",
+		Biography: "研究样例楼 B312旁的结构。联系号码为 (010) 55550121。编号 555501210 与房间 B312 图纸另附。",
+		Research:  "编号 20261202001 和地点样例楼 A310。",
+	}
+	reveal := p.profile(source, "test")
+	view := p.profile(source, "test")
+	want := "研究" + marker + "旁的结构。联系号码为 " + marker + "。编号 555501210 与房间 B312 图纸另附。"
+	if !maskHomepageContacts(view) || view.Phone != marker || view.OfficeLocation != marker || view.Biography != want || view.Research != source.Research {
+		t.Fatalf("unexpected default presentation: %+v", view)
+	}
+	if reveal.Phone != source.Phone || reveal.OfficeLocation != source.OfficeLocation || reveal.Biography != source.Biography {
+		t.Fatalf("explicit reveal changed the permitted values: %+v", reveal)
+	}
+}

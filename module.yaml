@@ -150,6 +150,7 @@ scenario_tests:
     - teacher_homepage_postgres_test.go#TestTeacherHomepagePostgresRefreshPreservesDecisions
   CAT-TEACHER-08:
     - teacher_contact_display_test.go#TestTeacherHomepageInlineContactMarker
+    - teacher_contact_display_test.go#TestTeacherHomepageMasksKnownContactCopiesInProse
     - teacher_homepage_duplicates_test.go#TestTeacherHomepageDuplicateSources
     - teacher_homepage_duplicates_test.go#TestTeacherHomepagePartialSectionLines
     - teacher_homepage_duplicates_test.go#TestTeacherHomepageSectionContainment
