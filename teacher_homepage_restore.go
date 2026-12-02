@@ -16,13 +16,9 @@ type LegacyHomepageReview struct {
 	Reason       string `json:"reason"`
 }
 
-// RestoreTeacherHomepageText attaches a verified historical text snapshot to
+// RestoreTeacherHomepageTextWithReview attaches a verified historical text snapshot to
 // its existing directory membership. The file digest identifies the original
 // bytes, including fields that have no publication representation in v1.
-func (s *Service) RestoreTeacherHomepageText(ctx context.Context, p Principal, in TeacherSiteSnapshot, fileDigest string, checkedAt map[string]time.Time) error {
-	return s.RestoreTeacherHomepageTextWithReview(ctx, p, in, fileDigest, checkedAt, nil)
-}
-
 func (s *Service) RestoreTeacherHomepageTextWithReview(ctx context.Context, p Principal, in TeacherSiteSnapshot, fileDigest string, checkedAt map[string]time.Time, review []LegacyHomepageReview) error {
 	if p.Subject == "" || !p.CanImport || !allowed(p, in.SchoolID) {
 		return ErrForbidden

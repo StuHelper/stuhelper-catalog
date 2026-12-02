@@ -30,7 +30,9 @@ Catalog 的平台起始学期为 2023 年秋季。目录配置省略截止学期
 
 目录保存版本化的原课程、教学班与项目关系。原始课程和选课事实保持不变。评价证据同时核对本人、原课程、原学期和教学班，只返回该项目当前教学班与本人选课记录共同确认的教师。
 
-评价继续使用 course 类型，目标为项目 ID，并要求一个教师。同一编号课程中的其他项目、同一项目中的其他任课教师及其他账号均不能提供资格。项目的完整目录与个人评价资格分别查询。教师回复所需的历史任课依据也按明确项目代码归纳，保留截止学期以前的已知项目事实。
+体育评价的目标为项目 ID。系统从本人选课和对应教学班确定候选教师，允许选择多位或不指定教师，其他项目、教学班和账号的记录不能提供资格。教师回复所需的历史任课依据按明确的项目代码归纳。
+
+体育项目与普通课程共用[评价候选、选择和归属规则](https://github.com/StuHelper/stuhelper/blob/develop/docs/spec/academic-content.md)。
 
 新增两张映射表随目录版本保留和清理，受现有投影对象及分类关系上限约束。迁移后重新授予 catalog 运行身份权限；业务身份不能访问其他模块的数据。
 
@@ -98,7 +100,7 @@ RunDirectoryImport 登记持久导入批次，再逐页导入。完整来源成�
 
 ## 普通读取与教学班边界
 
-普通目录只返回 school、department、category、nature、term、course 和 teacher。objects、directory、filter-options 请求 term_course、class、assignment 或 schedule 时返回 403 forbidden。
+普通目录返回学校、院系、课程分类、学期、课程和教师，公开课程信息可含可见学期与公开教师关联。读取开课、教学班、任课明细或排课的公开请求返回 403 forbidden。
 
 objects 与 directory 同时拒绝 class_id、term_course_id 筛选。
 
@@ -108,7 +110,7 @@ objects 与 directory 同时拒绝 class_id、term_course_id 筛选。
 
 /catalog/admin 入口要求维护权限和学校范围，保留教学班读取。源表未命中的体育项目与合成展示分类会回退读取当前已发布投影，体育项目浏览计数按当前投影加共享锁并累计热度。/catalog/me 的选课、课表、名称与日历继续只返回本人记录。普通目录隐藏规则不修改导入、教师标记、投影构建或持久化数据。
 
-Get、List、Lookup、Summary、Resolve、ReviewEnrollments 与 HasTaught 是供受信进程内调用的公开 Service 接口。reviews 通过这些接口核验选课、体育项目必选教师和教师回复资格。浏览器只能使用带身份与授权检查的 HTTP 入口。
+Get、List、Lookup、Summary、Resolve、ReviewEnrollments 与 HasTaught 供受信进程调用。Reviews 使用对应接口核验选课记录、候选教师和教师回复资格。浏览器通过带身份与授权检查的 HTTP 入口访问目录。
 
 搜索事件、重建快照和当前可见性查询只提供学校、课程和教师，文档不包含教学班、排课时间或地点。现有搜索协议已限制这些类型，本次保留协议并增加真实数据库回归。
 

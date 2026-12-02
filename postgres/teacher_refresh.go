@@ -109,10 +109,6 @@ func (t *transaction) ReplaceTeacherUnmatched(v c.TeacherUnmatchedSnapshot) erro
  ON CONFLICT(school_id) DO UPDATE SET revision=excluded.revision,observed_at=excluded.observed_at,digest=excluded.digest`, v.SchoolID, v.Revision, v.ObservedAt, string(data))
 	return safe(e)
 }
-func (t *transaction) TeacherUnmatched(school, reason, after string, limit int) (c.UnmatchedTeacherSitePage, error) {
-	return t.SearchTeacherUnmatched(school, reason, "", after, limit)
-}
-
 func (t *transaction) SearchTeacherUnmatched(school, reason, query, after string, limit int) (c.UnmatchedTeacherSitePage, error) {
 	out := c.UnmatchedTeacherSitePage{Items: []c.UnmatchedTeacherSite{}, ReasonCounts: map[string]int64{}}
 	e := t.tx.QueryRowContext(t.ctx, `SELECT revision,observed_at FROM catalog.teacher_unmatched_snapshots WHERE school_id=$1`, school).Scan(&out.Revision, &out.ObservedAt)

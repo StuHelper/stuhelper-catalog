@@ -40,18 +40,18 @@ func TestLegacyTextRestoreChecksMembershipAndReplays(t *testing.T) {
 	wrong := in
 	wrong.Sites = append([]c.TeacherSite{}, in.Sites...)
 	wrong.Sites[1].Unit = "Changed"
-	if err := s.RestoreTeacherHomepageText(ctx, p, wrong, sum, checked); !errors.Is(err, c.ErrConflict) {
+	if err := s.RestoreTeacherHomepageTextWithReview(ctx, p, wrong, sum, checked, nil); !errors.Is(err, c.ErrConflict) {
 		t.Fatalf("changed pending site: %v", err)
 	}
 	var sites int
 	if err := db.QueryRow("SELECT count(*) FROM catalog.teacher_homepage_sites").Scan(&sites); err != nil || sites != 0 {
 		t.Fatalf("partial restore: %d %v", sites, err)
 	}
-	if err := s.RestoreTeacherHomepageText(ctx, c.Principal{}, in, sum, checked); !errors.Is(err, c.ErrForbidden) {
+	if err := s.RestoreTeacherHomepageTextWithReview(ctx, c.Principal{}, in, sum, checked, nil); !errors.Is(err, c.ErrForbidden) {
 		t.Fatalf("unscoped restore: %v", err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := s.RestoreTeacherHomepageText(ctx, p, in, sum, checked); err != nil {
+		if err := s.RestoreTeacherHomepageTextWithReview(ctx, p, in, sum, checked, nil); err != nil {
 			t.Fatal(err)
 		}
 		out, err := s.ReadTeacherHomepage(ctx, p, "official")
@@ -68,7 +68,7 @@ func TestLegacyTextRestoreChecksMembershipAndReplays(t *testing.T) {
  FROM catalog.teacher_site_sources WHERE school_id='school')`, sum, in.Revision, in.ObservedAt).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatalf("restore invariants: %v %v", unchanged, err)
 	}
-	if err := s.RestoreTeacherHomepageText(ctx, p, in, strings.Repeat("b", 64), checked); !errors.Is(err, c.ErrConflict) {
+	if err := s.RestoreTeacherHomepageTextWithReview(ctx, p, in, strings.Repeat("b", 64), checked, nil); !errors.Is(err, c.ErrConflict) {
 		t.Fatalf("different file: %v", err)
 	}
 }

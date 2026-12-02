@@ -1,7 +1,7 @@
 ---
 type: development
 status: Accepted
-updated: 2026-11-25
+updated: 2026-12-02
 ---
 
 # 目录实施与验证
@@ -22,14 +22,14 @@ updated: 2026-11-25
 
 Catalog 在独立 PostgreSQL schema 保存源目录、历史、本人选课与学期作息。课程公开查询使用已发布投影；本人接口按认证请求人读取选课、课表及关联名称。审计和搜索通过公开 Go 端口与持久 outbox 交给宿主。
 
-现行源码支持目录分面、多选与学分区间筛选、人工更正字段重置、持久重建任务和防抖合并构建。导入或重建失败时继续读取旧版本。规则见[目录投影](../spec/directory-projection.md)与[目录接口](../spec/ui-data.md)。
+现行源码支持目录分面、多选与学分区间筛选、人工更正字段重置和持久重建。导入或重建失败后继续提供旧版本及其短地址。目录发布时同步更新供搜索筛选的公开任课关系。规则见[目录投影](../spec/directory-projection.md)与[目录接口](../spec/ui-data.md)。
 
 ## 验证
 
 `module.yaml` 登记 PostgreSQL 场景，涵盖导入幂等、目录合并、学校权限、本人课表与日历、搜索墓碑和投影重建。完整检查在隔离集群中执行竞态测试以及无竞态插桩的规模基准，阈值见[性能规格](../spec/directory-performance.md)。
 
-StuHelper v0.1.31 锁定 Catalog v0.1.15。该生产组合完成数据库迁移、加密备份隔离恢复和匿名验收。组件与源码提交见[正式组合](https://github.com/StuHelper/stuhelper/blob/v0.1.31/workspace.lock.json)。
+正式组合的组件版本与源码提交以[组合锁](https://github.com/StuHelper/stuhelper/blob/main/workspace.lock.json)为准。生产槽位、迁移和业务验收须核对对应交付回执。
 
 ## 待验证
 
-当前 develop 的目录维护变更需在后续发行组合中验证。本人课程摘要仍依赖宿主装配独立授权，上课提醒仍待接入；对应权限和实际投递按功能验收。
+生产月度官网增量保持暂停。恢复前需以获准任务确认当前运行槽的 worker 领取、完成及快照读回。本人课程摘要依赖宿主装配独立授权，上课提醒仍待接入。

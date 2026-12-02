@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -180,7 +181,7 @@ func TestTeacherHomepagePostgresReviewPaginationAndScope(t *testing.T) {
 		offline.Items[0].Present || offline.Items[0].Reason != "site_unavailable" {
 		t.Fatalf("unavailable detail is pending for review: %+v %v", offline, err)
 	}
-	legacy, err := s.ReadUnmatchedTeacherSites(ctx, p, "school", "", "", 10)
+	legacy, err := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 10})
 	if err != nil || legacy.Total != 2 || len(legacy.Items) != 2 || legacy.ReasonCounts["unit_mismatch"] != 2 {
 		t.Fatalf("v2 snapshot did not preserve legacy unmatched response: %+v %v", legacy, err)
 	}
@@ -316,6 +317,15 @@ func TestTeacherHomepagePostgresDecisionAtomicity(t *testing.T) {
 		if rev != revisions[0] {
 			t.Fatalf("concurrent replays returned different revisions: %v", revisions)
 		}
+	}
+	diagnostic, err := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 10})
+	if err != nil || diagnostic.Total != 2 || diagnostic.ReasonCounts["unit_mismatch"] != 2 ||
+		!slices.ContainsFunc(diagnostic.Items, func(item c.UnmatchedTeacherSite) bool { return item.SiteID == manualSite.SiteID }) {
+		t.Fatalf("manual binding changed the automatic matching results: %+v %v", diagnostic, err)
+	}
+	pending, err = s.ReadTeacherSiteReviews(ctx, p, c.TeacherReviewQuery{SchoolID: "school", Status: "pending", Query: "Legacy", Limit: 10})
+	if err != nil || pending.Total != 0 || len(pending.Items) != 0 {
+		t.Fatalf("manually bound site remains in the current review queue: %+v %v", pending, err)
 	}
 	var audits int
 	if err := repo.DB.QueryRowContext(ctx, `SELECT count(*) FROM catalog.audit
