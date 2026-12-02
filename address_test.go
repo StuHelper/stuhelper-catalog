@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sync"
 	"testing"
+	"time"
 
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
@@ -128,5 +129,178 @@ func TestAddressMigrationConcurrentTeacherReservations(t *testing.T) {
 	}
 	if _, err = s.ReadAddress(ctx, c.Principal{Subject: "issuer:student"}, "teacher", original); !errors.Is(err, c.ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestProjectedAddressesPublishWithCompletedSourceImport(t *testing.T) {
+	s, p, db, _ := projectionFixture(t)
+	ctx := context.Background()
+	// Production grants the runtime read access to reservations, while the
+	// schema owner maintains them in the directory publication transaction.
+	var runtimeRole string
+	if err := s.Repo.(*postgres.Repository).DB.QueryRow("SELECT current_user").Scan(&runtimeRole); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("REVOKE INSERT,UPDATE,DELETE ON catalog.addresses,catalog.address_usage,catalog.address_migration_receipt FROM " + runtimeRole); err != nil {
+		t.Fatal(err)
+	}
+	page := func(ctx context.Context, key, code string, revision int64) error {
+		_, err := s.Import(ctx, p, key, c.Import{SchoolID: "school", SourceID: "source", Revision: revision, FetchedAt: time.Now(),
+			Objects: []c.Object{{ID: "course", Kind: "course", SchoolID: "school", DepartmentID: "dept", Name: "Current", Code: code}}})
+		return err
+	}
+	if err := page(ctx, "initial-number", "OLD101", 2); err != nil {
+		t.Fatal(err)
+	}
+	check := func(code string, unpublished ...string) {
+		t.Helper()
+		expect := func(o c.Object, err error) {
+			t.Helper()
+			if err != nil || o.Code != code || o.AddressID != code {
+				t.Fatalf("want published code and address %s, got %s and %s: %v", code, o.Code, o.AddressID, err)
+			}
+		}
+		expect(s.Read(ctx, p, "course"))
+		lookup, err := s.ReadLookup(ctx, p, []string{"course"})
+		if err != nil || len(lookup.Items) != 1 {
+			t.Fatalf("lookup: %+v %v", lookup, err)
+		}
+		expect(lookup.Items[0], nil)
+		list, err := s.ReadList(ctx, p, c.Filter{Kind: "course", Limit: 20})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("list: %+v %v", list, err)
+		}
+		expect(list.Items[0], nil)
+		summary, err := s.ReadSummary(ctx, p, "course")
+		expect(summary.Object, err)
+		recent, err := s.MyRecentCourses(ctx, p)
+		if err != nil || len(recent.Items) != 1 {
+			t.Fatalf("recent courses: %+v %v", recent, err)
+		}
+		expect(recent.Items[0].Course, nil)
+		teacher, err := s.ReadSummary(ctx, p, "teacher")
+		if err != nil || len(teacher.Courses) != 1 || teacher.Courses[0].AddressID != code {
+			t.Fatalf("teacher course link: %+v %v", teacher.Courses, err)
+		}
+		r, err := s.ReadAddress(ctx, p, "course", "OLD101")
+		expect(r.Object, err)
+		for _, address := range unpublished {
+			if _, err := s.ReadAddress(ctx, p, "course", address); !errors.Is(err, c.ErrNotFound) {
+				t.Fatalf("unpublished address %s resolved: %v", address, err)
+			}
+		}
+	}
+	check("OLD101")
+	interrupted := errors.New("synthetic import interruption")
+	_, err := s.RunDirectoryImport(ctx, p, "school", "batch", func(importCtx context.Context) error {
+		if err := page(importCtx, "first-page", "PENDING101", 3); err != nil {
+			return err
+		}
+		check("OLD101", "PENDING101")
+		return interrupted
+	})
+	if !errors.Is(err, interrupted) {
+		t.Fatal(err)
+	}
+	check("OLD101", "PENDING101")
+	_, err = s.RunDirectoryImport(ctx, p, "school", "batch", func(importCtx context.Context) error {
+		if err := page(importCtx, "last-page", "NEW201", 4); err != nil {
+			return err
+		}
+		check("OLD101", "PENDING101", "NEW201")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("NEW201", "PENDING101")
+	resolved, err := s.ReadAddress(ctx, p, "course", "NEW201")
+	if err != nil || resolved.Object.AddressID != "NEW201" || resolved.Object.ID != "course" {
+		t.Fatalf("new address: %+v %v", resolved, err)
+	}
+}
+
+type pausedAddressRepository struct {
+	*postgres.Repository
+	afterLookup func() error
+}
+
+func (r pausedAddressRepository) Transaction(ctx context.Context, run func(c.Transaction) error) error {
+	return r.Repository.Transaction(ctx, func(tx c.Transaction) error {
+		return run(pausedAddressTransaction{tx, r.afterLookup})
+	})
+}
+
+func (r pausedAddressRepository) ReadSnapshot(ctx context.Context, run func(c.Transaction) error) error {
+	return r.Repository.ReadSnapshot(ctx, func(tx c.Transaction) error {
+		return run(pausedAddressTransaction{tx, r.afterLookup})
+	})
+}
+
+type pausedAddressTransaction struct {
+	c.Transaction
+	afterLookup func() error
+}
+
+func (t pausedAddressTransaction) AddressObjectID(school, kind, address string) (string, error) {
+	id, err := t.Transaction.AddressObjectID(school, kind, address)
+	if err != nil {
+		return "", err
+	}
+	return id, t.afterLookup()
+}
+
+func TestAddressResolutionKeepsOnePublishedSnapshot(t *testing.T) {
+	s, p, _, _ := projectionFixture(t)
+	ctx := context.Background()
+	importCode := func(code string, revision int64) error {
+		_, err := s.Import(ctx, p, code, c.Import{SchoolID: "school", SourceID: "source", Revision: revision, FetchedAt: time.Now(),
+			Objects: []c.Object{{ID: "course", Kind: "course", SchoolID: "school", DepartmentID: "dept", Name: "Current", Code: code}}})
+		return err
+	}
+	if err := importCode("OLD101", 2); err != nil {
+		t.Fatal(err)
+	}
+	reader := &c.Service{Repo: pausedAddressRepository{
+		Repository:  s.Repo.(*postgres.Repository),
+		afterLookup: func() error { return importCode("NEW201", 3) },
+	}, ReadAccess: s.ReadAccess}
+	// The writer commits between address lookup and object/alias resolution.
+	old, err := reader.ReadAddress(ctx, p, "course", "OLD101")
+	if err != nil || old.Object.Code != "OLD101" || old.Object.AddressID != "OLD101" {
+		t.Fatalf("in-flight read used two publication snapshots: %+v %v", old.Object, err)
+	}
+	current, err := s.ReadAddress(ctx, p, "course", "OLD101")
+	if err != nil || current.Object.Code != "NEW201" || current.Object.AddressID != "NEW201" {
+		t.Fatalf("new read failed to follow the published alias: %+v %v", current.Object, err)
+	}
+}
+
+func TestAddressMigrationRestoresPublishedCurrentAddress(t *testing.T) {
+	s, p, owner, _ := projectionFixture(t)
+	ctx := context.Background()
+	_, err := s.Import(ctx, p, "initial-code", c.Import{SchoolID: "school", SourceID: "source", Revision: 2, FetchedAt: time.Now(),
+		Objects: []c.Object{{ID: "course", Kind: "course", SchoolID: "school", DepartmentID: "dept", Name: "Current", Code: "OLD101"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate upgrading a deployment where the source trigger already changed
+	// the current address in the reservation table before the source finished.
+	if _, err = owner.Exec(`SELECT catalog.assign_address('school','course','course','SOURCE101');
+ DELETE FROM catalog.address_migration_receipt WHERE version=2`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = postgres.Migrate(ctx, owner); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ReadAddress(ctx, p, "course", "OLD101")
+		if err != nil || got.Object.Code != "OLD101" || got.Object.AddressID != "OLD101" {
+			t.Fatalf("migration did not restore the public head's address: %+v %v", got.Object, err)
+		}
+	}
+	var reserved string
+	if err = owner.QueryRow(`SELECT object_id FROM catalog.addresses WHERE school_id='school' AND kind='course' AND address='SOURCE101'`).Scan(&reserved); err != nil || reserved != "course" {
+		t.Fatalf("migration recycled a historical reservation: %q %v", reserved, err)
 	}
 }

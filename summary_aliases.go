@@ -59,9 +59,7 @@ func (s *Service) resolveBatch(ctx context.Context, school, kind string, ids []s
 			return nil, ErrInput
 		}
 	}
-	repo, ok := s.Repo.(interface {
-		ReadSnapshot(context.Context, func(Transaction) error) error
-	})
+	repo, ok := s.Repo.(snapshotRepository)
 	if !ok {
 		return nil, ErrUnavailable
 	}

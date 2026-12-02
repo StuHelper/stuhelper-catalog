@@ -368,3 +368,6 @@ scenario_tests:
   CAT-ADDRESS-01:
     - address_test.go#TestPublicAddressesKeepAliasesAndRequireAdmission
     - address_test.go#TestAddressMigrationConcurrentTeacherReservations
+    - address_test.go#TestProjectedAddressesPublishWithCompletedSourceImport
+    - address_test.go#TestAddressResolutionKeepsOnePublishedSnapshot
+    - address_test.go#TestAddressMigrationRestoresPublishedCurrentAddress
