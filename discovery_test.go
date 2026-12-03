@@ -9,6 +9,7 @@ import (
 	a "github.com/StuHelper/stuhelper-catalog/auditquery"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
 	"github.com/jackc/pgx/v5/stdlib"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,93 @@ func publishFixtureDirectory(t *testing.T, s *c.Service, p c.Principal) c.Projec
 		t.Fatal(err)
 	}
 	return report
+}
+
+func TestProjectedDiscoveryUsesThePublishedTeachingRelations(t *testing.T) {
+	s, actor, owner, _ := projectionFixture(t)
+	ctx := context.Background()
+	repo := s.Repo.(*postgres.Repository)
+	in := c.Import{SchoolID: "school", SourceID: "source", Revision: 2, FetchedAt: time.Now(), Objects: []c.Object{
+		{ID: "second-teacher", Kind: "teacher", SchoolID: "school", Name: "Second teacher", DepartmentID: "dept"},
+		{ID: "second-assignment", Kind: "assignment", SchoolID: "school", Name: "Second assignment", ClassID: "class", TeacherID: "second-teacher"},
+		{ID: "second-class", Kind: "class", SchoolID: "school", Name: "Second class", TermCourseID: "spring-offering"},
+		{ID: "duplicate-assignment", Kind: "assignment", SchoolID: "school", Name: "Duplicate assignment", ClassID: "second-class", TeacherID: "second-teacher"},
+	}}
+	if _, err := s.Import(ctx, actor, "second-teacher", in); err != nil {
+		t.Fatal(err)
+	}
+	assertTeachers := func(path string, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: want teachers %v, got %v", path, want, got)
+		}
+	}
+	current := func() c.DiscoveryDocument {
+		t.Helper()
+		results, err := s.DiscoveryCurrent(ctx, actor, []string{"course", "assignment", "class"})
+		if err != nil || len(results) != 1 || results[0].Target.ID != "course" {
+			t.Fatalf("current discovery must return only the course: %+v %v", results, err)
+		}
+		return results[0]
+	}
+	snapshot := func() c.DiscoveryDocument {
+		t.Helper()
+		p, err := repo.DiscoverySnapshot(ctx, "", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, doc := range p.Items {
+			if doc.Target.ID == "course" {
+				return doc
+			}
+		}
+		t.Fatal("published course missing from discovery snapshot")
+		return c.DiscoveryDocument{}
+	}
+	doc := current()
+	assertTeachers("current", doc.TeacherIDs, "second-teacher", "teacher")
+	assertTeachers("snapshot", snapshot().TeacherIDs, "second-teacher", "teacher")
+	var foundEvent bool
+	events, err := repo.PendingOutbox(ctx, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Type == "catalog.discovery.v1" && event.Subject == "course" && event.Data.Revision == doc.Revision {
+			assertTeachers("outbox", event.Data.TeacherIDs, "second-teacher", "teacher")
+			foundEvent = true
+			break
+		}
+	}
+	if !foundEvent {
+		t.Fatal("publishing a change to teachers must generate a new search event")
+	}
+
+	// Test upgrading persisted projection data created by an older Catalog.
+	before := snapshot().Revision
+	if _, err := owner.ExecContext(ctx, `UPDATE catalog.projection_documents SET data=data-'teacher_ids';
+ UPDATE catalog.projection_generations SET format_version=1`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := postgres.Migrate(ctx, owner); err != nil {
+			t.Fatal(err)
+		}
+		doc := snapshot()
+		assertTeachers("migrated snapshot", doc.TeacherIDs, "second-teacher", "teacher")
+		if doc.Revision != before {
+			t.Fatalf("migration changed the published revision from %d to %d", before, doc.Revision)
+		}
+	}
+
+	// Current search drops a teacher unavailable during an in-progress rebuild.
+	if _, err := owner.ExecContext(ctx, `INSERT INTO catalog.projection_pending(school_id,requested_at,updated_at,verified_teachers_unavailable_ids)
+ VALUES('school',now(),now(),ARRAY['second-teacher'])
+ ON CONFLICT(school_id) DO UPDATE SET verified_teachers_unavailable_ids=excluded.verified_teachers_unavailable_ids`); err != nil {
+		t.Fatal(err)
+	}
+	assertTeachers("current with teacher suppressed", current().TeacherIDs, "teacher")
+	assertTeachers("unchanged published snapshot", snapshot().TeacherIDs, "second-teacher", "teacher")
 }
 
 func TestSourceDiscoveryReadsCorrectionsAfterDirectoryPublication(t *testing.T) {

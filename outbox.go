@@ -33,6 +33,7 @@ type ResultData struct {
 	EnglishName string   `json:"english_name,omitempty"`
 	FormerCodes []string `json:"former_codes,omitempty"`
 	FormerNames []string `json:"former_names,omitempty"`
+	TeacherIDs  []string `json:"teacher_ids,omitempty"`
 
 	Code     string           `json:"code,omitempty"`
 	Aliases  []string         `json:"aliases,omitempty"`

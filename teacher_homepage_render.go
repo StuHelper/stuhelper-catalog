@@ -161,7 +161,7 @@ func homepageScalar(profile *TeacherHomepage, field string) *string {
 }
 
 var homepageEmail = regexp.MustCompile(`(?i)[a-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`)
-var homepagePhone = regexp.MustCompile(`\+?[0-9][0-9 ().-]{5,}[0-9]`)
+var homepagePhone = regexp.MustCompile(`\+?\(?[0-9][0-9 ().-]{5,}[0-9]`)
 var homepageLabelPrefix = regexp.MustCompile(`^[ \t]*([^\n:：]{1,160})[：:]`)
 var homepageNumericValue = regexp.MustCompile(`^[0-9][0-9 ./:\-年月日]*$`)
 var homepageLineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")

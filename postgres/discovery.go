@@ -42,8 +42,14 @@ func (t *transaction) DiscoveryCurrent(school string, ids []string) ([]c.Discove
 		if _, err := t.projectionVersion(school); err != nil {
 			return nil, err
 		}
-		return list[c.DiscoveryDocument](t, `SELECT d.data FROM catalog.projection_heads h JOIN catalog.projection_documents d ON d.version=h.version
+		return list[c.DiscoveryDocument](t, `SELECT CASE WHEN p.school_id IS NULL OR NOT (d.data?'teacher_ids') THEN d.data ELSE
+ jsonb_set(d.data,'{teacher_ids}',COALESCE((
+  SELECT jsonb_agg(id ORDER BY pos) FROM jsonb_array_elements_text(d.data->'teacher_ids') WITH ORDINALITY AS teachers(id,pos)
+  WHERE id<>ALL(p.verified_teachers_unavailable_ids)
+ ),'[]'::jsonb)) END
+ FROM catalog.projection_heads h JOIN catalog.projection_documents d ON d.version=h.version
  JOIN catalog.projection_objects o ON o.version=d.version AND o.id=d.id
+ LEFT JOIN catalog.projection_pending p ON p.school_id=h.school_id AND cardinality(p.verified_teachers_unavailable_ids)>0
  WHERE h.school_id=$1 AND d.id=ANY($2::text[]) AND (d.data->>'visible')::boolean AND `+projectedVisible("o")+` ORDER BY d.id COLLATE "C"`, school, ids)
 	}
 	return list[c.DiscoveryDocument](t, `SELECT h.data FROM catalog.objects o CROSS JOIN LATERAL (SELECT data FROM catalog.discovery_history h WHERE h.id=o.id ORDER BY h.revision DESC LIMIT 1) h WHERE o.id=ANY($1::text[]) AND o.school_id=$2 AND o.id=catalog.canonical(o.id) AND NOT COALESCE((o.data->'object'->>'inactive')::boolean,false) AND (h.data->>'visible')::boolean `+t.teacherVisibility("o")+` ORDER BY o.id COLLATE "C"`, ids, school)

@@ -9,6 +9,7 @@ import (
 	"github.com/StuHelper/stuhelper-catalog/postgres"
 	"github.com/jackc/pgx/v5/stdlib"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -195,9 +196,11 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 		t.Fatal(e)
 	}
 	events, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(events) != 10 {
-		t.Fatal(len(events), e)
+	if e != nil || len(events) != 11 {
+		t.Fatalf("pending outbox count = %d, error = %v", len(events), e)
 	}
+	wantCourseTeachers := [][]string{{"teacher", "teacher2"}, {"teacher2"}}
+	coursePublications := 0
 	discovery, timetables, tombstones := 0, 0, 0
 	for _, event := range events {
 		// Marshaling a typed relay envelope must preserve the complete stored payload.
@@ -231,6 +234,17 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 					t.Fatal(event)
 				}
 			}
+			if event.Subject == "course" {
+				if coursePublications >= len(wantCourseTeachers) || !*event.Data.Visible ||
+					!slices.Equal(event.Data.TeacherIDs, wantCourseTeachers[coursePublications]) {
+					t.Fatalf("unexpected course publication: revision = %d, teachers = %v", event.Data.Revision, event.Data.TeacherIDs)
+				}
+				if (coursePublications == 0 && event.Data.Revision != first.Version) ||
+					(coursePublications == 1 && event.Data.Revision <= first.Version) {
+					t.Fatalf("unexpected course publication revision: %d (first version %d)", event.Data.Revision, first.Version)
+				}
+				coursePublications++
+			}
 		case "catalog.timetable.updated.v1":
 			timetables++
 			if event.Subject != "timetable/school/term1" || event.Data.Revision != int64(timetables) {
@@ -241,8 +255,9 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if discovery != 5 || timetables != 2 || tombstones != 1 {
-		t.Fatal(discovery, timetables, tombstones)
+	if discovery != 6 || timetables != 2 || tombstones != 1 || coursePublications != len(wantCourseTeachers) {
+		t.Fatalf("unexpected publications: discovery = %d, timetable = %d, tombstones = %d, course = %d",
+			discovery, timetables, tombstones, coursePublications)
 	}
 	empty, e := repo.PendingOutbox(ctx, 100, nil)
 	if e != nil || len(empty) != 0 {

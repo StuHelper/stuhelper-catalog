@@ -128,11 +128,11 @@ func TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention(t *testing.
 		t.Fatal(e)
 	}
 	completeRefresh(t, s, p, run, snapshot)
-	page, e := s.ReadUnmatchedTeacherSites(ctx, p, "school", "", "", 2)
+	page, e := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 2})
 	if e != nil || page.Total != 3 || len(page.Items) != 2 || page.Next == "" || page.ReasonCounts["unit_mismatch"] != 2 {
 		t.Fatal(page, e)
 	}
-	tail, e := s.ReadUnmatchedTeacherSites(ctx, p, "school", "", page.Next, 2)
+	tail, e := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 2, After: page.Next})
 	if e != nil || len(tail.Items) != 1 {
 		t.Fatal(tail, e)
 	}
@@ -143,11 +143,11 @@ func TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention(t *testing.
 		}
 		seenSites[site.SiteID] = true
 	}
-	selected, e := s.ReadUnmatchedTeacherSites(ctx, p, "school", "unit_mismatch", "", 20)
+	selected, e := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 20, Reason: "unit_mismatch"})
 	if e != nil || selected.Total != 2 || len(selected.Items) != 2 || len(selected.ReasonCounts) != 2 {
 		t.Fatal(selected, e)
 	}
-	if _, e = s.ReadUnmatchedTeacherSites(ctx, p, "school", "unit_mismatch", page.Next, 2); !errors.Is(e, c.ErrInput) {
+	if _, e = s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 2, Reason: "unit_mismatch", After: page.Next}); !errors.Is(e, c.ErrInput) {
 		t.Fatal("cursor escaped filter", e)
 	}
 	raw, _ := json.Marshal(page)
@@ -172,7 +172,7 @@ func TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention(t *testing.
 	if _, e = s.CompleteTeacherRefresh(ctx, p, failed.ID, completion); e != nil {
 		t.Fatal(e)
 	}
-	retained, e := s.ReadUnmatchedTeacherSites(ctx, p, "school", "", "", 2)
+	retained, e := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 2})
 	if e != nil || retained.Revision != page.Revision || retained.Total != 3 {
 		t.Fatal("failure destroyed snapshot", retained, e)
 	}
@@ -182,7 +182,7 @@ func TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention(t *testing.
 	}
 	denied := p
 	denied.Schools = []string{"other"}
-	if _, e = s.ReadUnmatchedTeacherSites(ctx, denied, "school", "", "", 20); !errors.Is(e, c.ErrForbidden) {
+	if _, e = s.SearchUnmatchedTeacherSites(ctx, denied, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 20}); !errors.Is(e, c.ErrForbidden) {
 		t.Fatal("cross school", e)
 	}
 	denied = p
@@ -203,7 +203,7 @@ func TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention(t *testing.
 	if e = s.ImportTeacherUnmatched(ctx, p, migrated); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.ReadUnmatchedTeacherSites(ctx, p, "school", "", page.Next, 2); !errors.Is(e, c.ErrConflict) {
+	if _, e = s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 2, After: page.Next}); !errors.Is(e, c.ErrConflict) {
 		t.Fatal("old snapshot cursor accepted", e)
 	}
 }
@@ -240,7 +240,7 @@ func TestTeacherRefreshReadersDoNotWaitForWorkerPublication(t *testing.T) {
 	if err != nil || status.Latest == nil || status.Latest.Status != "running" {
 		t.Fatal("status blocked by worker", status, err)
 	}
-	page, err := s.ReadUnmatchedTeacherSites(read, p, "school", "", "", 20)
+	page, err := s.SearchUnmatchedTeacherSites(read, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 20})
 	if err != nil || page.Total != 3 {
 		t.Fatal("snapshot blocked by worker", page, err)
 	}
@@ -255,7 +255,7 @@ func TestTeacherUnmatchedEmptySnapshotIsIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	page, err := s.ReadUnmatchedTeacherSites(ctx, p, "school", "", "", 20)
+	page, err := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 20})
 	if err != nil || page.Items == nil || len(page.Items) != 0 || page.Total != 0 {
 		t.Fatal(page, err)
 	}

@@ -54,68 +54,107 @@ LANGUAGE sql IMMUTABLE AS $$
  SELECT CASE WHEN code COLLATE "C" ~ '^[A-Za-z0-9._~-]{1,128}$' AND code NOT IN ('.','..') THEN code ELSE '' END
 $$;
 
-CREATE OR REPLACE FUNCTION catalog.reserve_source_address(school text, typ text, obj text, data jsonb) RETURNS void
+CREATE OR REPLACE FUNCTION catalog.publish_object_address(school text, typ text, obj text, preferred text, data jsonb) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE old_code text;
 BEGIN
- PERFORM catalog.assign_address(school,typ,obj,CASE WHEN typ='course' THEN catalog.course_address_base(data->>'code') ELSE '' END);
+ PERFORM catalog.assign_address(school,typ,obj,preferred);
  IF typ='course' THEN
-  FOR old_code IN SELECT catalog.course_address_base(value) FROM jsonb_array_elements_text(COALESCE(NULLIF(data->'former_codes','null'),'[]')) LOOP
-   IF old_code<>'' THEN
-    INSERT INTO catalog.addresses(school_id,kind,address,object_id,base) VALUES(school,typ,old_code,obj,old_code)
-     ON CONFLICT DO NOTHING;
-   END IF;
-  END LOOP;
+  INSERT INTO catalog.addresses(school_id,kind,address,object_id,base)
+   SELECT school,typ,code,obj,code FROM catalog.former_address_bases(data) AS code
+   ON CONFLICT DO NOTHING;
  END IF;
 END $$;
-REVOKE ALL ON FUNCTION catalog.reserve_source_address(text,text,text,jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION catalog.publish_object_address(text,text,text,text,jsonb) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION catalog.former_address_bases(data jsonb) RETURNS SETOF text
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+ SELECT catalog.course_address_base(value)
+ FROM jsonb_array_elements_text(COALESCE(NULLIF(data->'former_codes','null'),'[]'))
+ WHERE catalog.course_address_base(value)<>''
+$$;
 
 CREATE OR REPLACE FUNCTION catalog.sync_source_address() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
  IF TG_OP='UPDATE' AND OLD.data->'object'->'code' IS NOT DISTINCT FROM NEW.data->'object'->'code'
   AND OLD.data->'object'->'former_codes' IS NOT DISTINCT FROM NEW.data->'object'->'former_codes' THEN RETURN NULL; END IF;
- PERFORM catalog.reserve_source_address(NEW.school_id,NEW.kind,NEW.id,NEW.data->'object');
+ -- Source-only directories publish on each write. A managed directory publishes
+ -- only with its head, including the first managed import.
+ IF EXISTS(SELECT FROM catalog.projection_heads WHERE school_id=NEW.school_id)
+  OR EXISTS(SELECT FROM catalog.projection_imports WHERE school_id=NEW.school_id AND state<>'complete')
+ THEN RETURN NULL; END IF;
+ PERFORM catalog.publish_object_address(NEW.school_id,NEW.kind,NEW.id,
+  CASE WHEN NEW.kind='course' THEN catalog.course_address_base(NEW.data->'object'->>'code') ELSE '' END,NEW.data->'object');
  RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION catalog.sync_source_address() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER reserve_public_address AFTER INSERT OR UPDATE ON catalog.objects
  FOR EACH ROW WHEN (NEW.kind IN ('course','teacher')) EXECUTE FUNCTION catalog.sync_source_address();
 
--- Project objects live only in directory generations. Derive the address from
--- the same policy that produced the object's stable ID, including old heads.
-CREATE OR REPLACE FUNCTION catalog.reserve_sport_address(ver bigint,school text,obj text) RETURNS void
+DROP TRIGGER IF EXISTS reserve_sport_address ON catalog.projection_objects;
+DROP FUNCTION IF EXISTS catalog.sync_sport_address();
+DROP FUNCTION IF EXISTS catalog.reserve_sport_address(bigint,text,text);
+DROP FUNCTION IF EXISTS catalog.reserve_source_address(text,text,text,jsonb);
+
+CREATE OR REPLACE FUNCTION catalog.publish_projection_addresses(ver bigint) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE project_key text;
+DECLARE r record;
 BEGIN
- SELECT p->>'key' INTO STRICT project_key FROM catalog.projection_generations g,
- LATERAL jsonb_array_elements(g.policy->'sports'->'projects') p WHERE g.version=ver
- AND obj='sports:course:'||substr(encode(sha256(convert_to(school,'UTF8')||decode('00','hex')||convert_to(p->>'key','UTF8')),'hex'),1,32);
- PERFORM catalog.assign_address(school,'course',obj,CASE WHEN project_key COLLATE "C" ~ '^[A-Za-z0-9._~-]{1,32}$' THEN 'sport-'||project_key ELSE '' END);
+ FOR r IN
+  WITH sports AS (
+   SELECT 'sports:course:'||substr(encode(sha256(convert_to(g.school_id,'UTF8')||decode('00','hex')||convert_to(p->>'key','UTF8')),'hex'),1,32) AS id,
+    CASE WHEN (p->>'key') COLLATE "C" ~ '^[A-Za-z0-9._~-]{1,32}$' THEN 'sport-'||(p->>'key') ELSE '' END AS base
+   FROM catalog.projection_generations g, LATERAL jsonb_array_elements(g.policy->'sports'->'projects') p
+   WHERE g.version=ver
+  ), visible AS (
+   SELECT o.school_id,o.kind,o.id,o.data,
+    CASE WHEN o.kind='course' THEN COALESCE(s.base,catalog.course_address_base(o.data->>'code')) ELSE '' END AS base
+   FROM catalog.projection_objects o LEFT JOIN sports s ON s.id=o.id
+   WHERE o.version=ver AND o.visible AND o.kind IN('course','teacher')
+  )
+  SELECT v.* FROM visible v
+  WHERE NOT EXISTS(SELECT FROM catalog.addresses a WHERE a.object_id=v.id AND a.current AND a.base=v.base)
+   OR v.kind='course' AND EXISTS(
+    SELECT FROM catalog.former_address_bases(v.data) AS code
+    WHERE NOT EXISTS(SELECT FROM catalog.addresses a WHERE a.school_id=v.school_id AND a.kind='course' AND a.address=code)
+   )
+  ORDER BY v.id COLLATE "C"
+ LOOP
+  PERFORM catalog.publish_object_address(r.school_id,r.kind,r.id,r.base,r.data);
+ END LOOP;
 END $$;
-REVOKE ALL ON FUNCTION catalog.reserve_sport_address(bigint,text,text) FROM PUBLIC;
-CREATE OR REPLACE FUNCTION catalog.sync_sport_address() RETURNS trigger
+REVOKE ALL ON FUNCTION catalog.publish_projection_addresses(bigint) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION catalog.sync_projection_addresses() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
- PERFORM catalog.reserve_sport_address(NEW.version,NEW.school_id,NEW.id);
+ PERFORM catalog.publish_projection_addresses(NEW.version);
  RETURN NULL;
 END $$;
-REVOKE ALL ON FUNCTION catalog.sync_sport_address() FROM PUBLIC;
-CREATE OR REPLACE TRIGGER reserve_sport_address AFTER INSERT ON catalog.projection_objects
- FOR EACH ROW WHEN (NEW.kind='course' AND NEW.data->>'course_type'='sports_project') EXECUTE FUNCTION catalog.sync_sport_address();
+REVOKE ALL ON FUNCTION catalog.sync_projection_addresses() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER publish_directory_addresses AFTER INSERT OR UPDATE OF version ON catalog.projection_heads
+ FOR EACH ROW EXECUTE FUNCTION catalog.sync_projection_addresses();
 
 DO $$ DECLARE r record;
 BEGIN
- IF EXISTS(SELECT FROM catalog.address_migration_receipt WHERE version=1) THEN RETURN; END IF;
- FOR r IN SELECT * FROM catalog.objects WHERE kind IN ('course','teacher')
-  ORDER BY EXISTS(SELECT FROM catalog.redirects WHERE alias_id=id),id COLLATE "C" LOOP
-  PERFORM catalog.reserve_source_address(r.school_id,r.kind,r.id,r.data->'object');
- END LOOP;
- FOR r IN SELECT DISTINCT ON(o.id) o.* FROM catalog.projection_objects o
-  WHERE o.kind='course' AND o.data->>'course_type'='sports_project' ORDER BY o.id,o.version DESC LOOP
-  PERFORM catalog.reserve_sport_address(r.version,r.school_id,r.id);
- END LOOP;
- INSERT INTO catalog.address_migration_receipt SELECT 1,clock_timestamp(),count(*) FILTER(WHERE kind='teacher'),count(*) FILTER(WHERE kind='course') FROM catalog.addresses WHERE current;
+ IF NOT EXISTS(SELECT FROM catalog.address_migration_receipt WHERE version=1) THEN
+  FOR r IN SELECT * FROM catalog.objects o WHERE o.kind IN ('course','teacher')
+   AND NOT EXISTS(SELECT FROM catalog.projection_heads h WHERE h.school_id=o.school_id)
+   AND NOT EXISTS(SELECT FROM catalog.projection_imports i WHERE i.school_id=o.school_id AND i.state<>'complete')
+   ORDER BY EXISTS(SELECT FROM catalog.redirects WHERE alias_id=id),id COLLATE "C" LOOP
+   PERFORM catalog.publish_object_address(r.school_id,r.kind,r.id,
+    CASE WHEN r.kind='course' THEN catalog.course_address_base(r.data->'object'->>'code') ELSE '' END,r.data->'object');
+  END LOOP;
+  INSERT INTO catalog.address_migration_receipt SELECT 1,clock_timestamp(),count(*) FILTER(WHERE kind='teacher'),count(*) FILTER(WHERE kind='course') FROM catalog.addresses WHERE current;
+ END IF;
+ IF NOT EXISTS(SELECT FROM catalog.address_migration_receipt WHERE version=2) THEN
+  -- Existing reservations are permanent. Restore current links from the actual
+  -- public head, including schools whose source import did not finish.
+  FOR r IN SELECT version FROM catalog.projection_heads LOOP
+   PERFORM catalog.publish_projection_addresses(r.version);
+  END LOOP;
+  INSERT INTO catalog.address_migration_receipt SELECT 2,clock_timestamp(),count(*) FILTER(WHERE kind='teacher'),count(*) FILTER(WHERE kind='course') FROM catalog.addresses WHERE current;
+ END IF;
 END $$;
 
 CREATE OR REPLACE FUNCTION catalog.address_field(obj text) RETURNS jsonb LANGUAGE sql STABLE AS $$

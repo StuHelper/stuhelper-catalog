@@ -1,6 +1,10 @@
 package catalog
 
-import "strings"
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
 
 const homepageContactMarker = "\uE000"
 
@@ -18,16 +22,33 @@ func maskedContactLabel(label string) bool {
 	return contactLabel(label)
 }
 
-// The default HTTP projection marks structured contacts and masks email addresses
-// in free text. Only the interactive read returns the current permitted originals.
+// The default projection masks contacts using the already-authorized fields.
+// The same presentation without these markers serves the explicit reveal.
 func maskHomepageContacts(profile *TeacherHomepage) bool {
 	if profile == nil {
 		return false
 	}
+	phones := make(map[string]bool)
+	for _, phone := range homepagePhone.FindAllString(profile.Phone, -1) {
+		if digits := homepageDigits(phone); len(digits) >= 7 {
+			phones[digits] = true
+		}
+	}
+	office := homepageOfficeCopies(profile.OfficeLocation)
 	masked := false
 	mask := func(value string) string {
-		// Preserve punctuation and academic prose around each address.
 		result := homepageEmail.ReplaceAllString(value, homepageContactMarker)
+		if office != nil {
+			result = office.ReplaceAllString(result, homepageContactMarker)
+		}
+		if len(phones) > 0 {
+			result = homepagePhone.ReplaceAllStringFunc(result, func(candidate string) string {
+				if phones[homepageDigits(candidate)] {
+					return homepageContactMarker
+				}
+				return candidate
+			})
+		}
 		if result != value {
 			masked = true
 		}
@@ -73,4 +94,25 @@ func maskHomepageContacts(profile *TeacherHomepage) bool {
 		s.Title = mask(s.Title)
 	}
 	return masked
+}
+
+func homepageOfficeCopies(value string) *regexp.Regexp {
+	var alternatives []string
+	for line := range strings.SplitSeq(value, "\n") {
+		key := teacherHomepageLabelKey(line)
+		// A bare room number or date can also occur in academic text.
+		if key == "" || homepageNumericValue.MatchString(key) {
+			continue
+		}
+		parts := strings.Fields(line)
+		for i, part := range parts {
+			parts[i] = regexp.QuoteMeta(part)
+		}
+		alternatives = append(alternatives, strings.Join(parts, `[\t \p{Zs}]+`))
+	}
+	if len(alternatives) == 0 {
+		return nil
+	}
+	slices.SortFunc(alternatives, func(a, b string) int { return len(b) - len(a) })
+	return regexp.MustCompile("(?i:" + strings.Join(alternatives, "|") + ")")
 }
