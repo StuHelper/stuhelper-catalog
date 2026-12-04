@@ -150,6 +150,7 @@ scenario_tests:
     - teacher_homepage_postgres_test.go#TestTeacherHomepagePostgresRefreshPreservesDecisions
   CAT-TEACHER-08:
     - teacher_contact_display_test.go#TestTeacherHomepageInlineContactMarker
+    - teacher_contact_display_test.go#TestTeacherHomepageMasksKnownContactCopiesInProse
     - teacher_homepage_duplicates_test.go#TestTeacherHomepageDuplicateSources
     - teacher_homepage_duplicates_test.go#TestTeacherHomepagePartialSectionLines
     - teacher_homepage_duplicates_test.go#TestTeacherHomepageSectionContainment
@@ -294,6 +295,7 @@ scenario_tests:
   CAT-AUDIT-01:
     - audit_query_test.go#TestPublicAuditQuery
     - discovery_test.go#TestDiscoveryEventsRollbackMergeDeletionAndCurrent
+    - discovery_test.go#TestProjectedDiscoveryUsesThePublishedTeachingRelations
   CAT-DISCOVERY-01:
     - discovery_test.go#TestSourceDiscoveryReadsCorrectionsAfterDirectoryPublication
     - discovery_test.go#TestDiscoveryNotificationAndAuditAtomicity
@@ -367,3 +369,6 @@ scenario_tests:
   CAT-ADDRESS-01:
     - address_test.go#TestPublicAddressesKeepAliasesAndRequireAdmission
     - address_test.go#TestAddressMigrationConcurrentTeacherReservations
+    - address_test.go#TestProjectedAddressesPublishWithCompletedSourceImport
+    - address_test.go#TestAddressResolutionKeepsOnePublishedSnapshot
+    - address_test.go#TestAddressMigrationRestoresPublishedCurrentAddress

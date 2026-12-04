@@ -88,7 +88,6 @@ type TeacherRefreshTransaction interface {
 	SaveTeacherRefresh(TeacherRefreshRun) error
 	TeacherMarkCounts(string) (TeacherDirectoryResult, error)
 	ReplaceTeacherUnmatched(TeacherUnmatchedSnapshot) error
-	TeacherUnmatched(school, reason, after string, limit int) (UnmatchedTeacherSitePage, error)
 	SearchTeacherUnmatched(school, reason, query, after string, limit int) (UnmatchedTeacherSitePage, error)
 }
 
@@ -511,15 +510,6 @@ func (s *Service) CompleteTeacherRefresh(ctx context.Context, p Principal, id st
 type unmatchedCursor struct {
 	School, Reason, Query, ID string
 	Revision                  int64
-}
-
-func (s *Service) ReadUnmatchedTeacherSites(ctx context.Context, p Principal, school, reason, after string, limit int) (UnmatchedTeacherSitePage, error) {
-	return s.SearchUnmatchedTeacherSites(ctx, p, UnmatchedTeacherSiteQuery{
-		SchoolID: school,
-		Reason:   reason,
-		After:    after,
-		Limit:    limit,
-	})
 }
 
 func (s *Service) SearchUnmatchedTeacherSites(ctx context.Context, p Principal, in UnmatchedTeacherSiteQuery) (UnmatchedTeacherSitePage, error) {

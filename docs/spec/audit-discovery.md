@@ -1,7 +1,7 @@
 ---
 type: spec
 status: Accepted
-updated: 2026-11-21
+updated: 2026-12-02
 ---
 
 # 审计查询与搜索来源
@@ -30,15 +30,17 @@ Reason 使用 catalog.merge 或 catalog.state_change 操作分类码，其余返
 
 `catalog.discovery.v1` 遵循 contracts/discovery-event.schema.json。CloudEvents 的 source 为 catalog，subject 等于 data.target.id，事件 ID 由发布版本和对象 ID 确定。修订来自目录版本。
 
-学校和课程可携带 code 和 aliases，课程还可携带英文名、曾用号和曾用名。评分由其他模块维护，ratings 五项均为零。
+学校和课程可携带 code 和 aliases，课程还可携带英文名、曾用号、曾用名和当前投影中的规范任课教师 ID。任课教师按 ID 排序并去重，以同一版有效开课的公开关系为准。评分由其他模块维护，ratings 五项均为零。
 
 学校、课程和教师的源对象写入仍在业务事务内追加 discovery_history，供未启用目录投影的读取路径使用。首次发布前和批次导入期间，保存源对象只更新来源事实。预览、失败批次和重复导入均不会把未发布文档送入搜索。
 
 ## 当前可见性与重建
 
-Service.DiscoveryCurrent 接收已认证 Principal 和 1 至 100 个 ID，按当前准入和学校返回已发布的可见文档及修订。撤销准入返回空列表，依赖故障返回错误。
+Service.DiscoveryCurrent 接收已认证 Principal 和 1 至 100 个 ID，按当前准入和学校返回已发布的可见文档及修订。停用和合并等操作等待重建时，课程文档立即移除已暂停展示的教师关联。撤销准入返回空列表，依赖故障返回错误。
 
 产品启用 RequireDirectoryProjection。DiscoverySnapshot 绑定首轮读取时各校的已发布版本，按 ID 字节序分页，单页最多 100 项。游标有效期五分钟，所需版本被清理后返回不可用。快照可包含曾经发布的对象墓碑。
+
+升级时 Catalog 将原有投影已保存的公开任课关系写入发现文档，保留原修订和投递回执。Search 启动时读取同一快照并重建索引，旧事件的重复投递沿用原回执。
 
 未启用目录投影的来源快照按 discovery_history 和首轮 PostgreSQL 事务可见性分页。后续写入和迟提交事务不改变快照，历史被修改或清理后旧游标失效。
 
@@ -63,7 +65,7 @@ relay 收到 LISTEN 通知立即调用 PendingOutbox，传入处于退避或人�
 | 场景 | 验收结果 |
 | --- | --- |
 | CAT-AUDIT-01 | 筛选、范围并集、跨来源游标、稳定分页、空原因、unknown 和脱敏 |
-| CAT-DISCOVERY-01 | 发布前无搜索事件，发布后的逐项事件与快照一致，覆盖事务回滚、重复请求、合并与删除墓碑、当前权限过滤 |
+| CAT-DISCOVERY-01 | 发布前无搜索事件，发布后的逐项事件与快照一致，覆盖回滚、重放、墓碑、规范任课关系、历史迁移和当前权限过滤 |
 | CAT-DISCOVERY-02 | 更新与迟提交不改变快照，分页无重复遗漏，历史清理使快照失效 |
 | CAT-OUTBOX-01 | 事务通知、积压补读、批量上限、数值顺序、重复读取与幂等确认 |
 | CAT-OUTBOX-02 | discovery 和作息载荷完整保留，墓碑字段不丢失，消费后确认 |

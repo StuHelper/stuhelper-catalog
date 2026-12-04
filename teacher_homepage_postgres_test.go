@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -104,6 +105,9 @@ func TestTeacherHomepagePostgresProjectionAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := teacherHomepagePostgresSnapshot(t, s, p)
+	const biography = "Consult the Synthetic lab or reach the office at 555 0100."
+	const maskedBiography = "Consult the \uE000 or reach the office at \uE000."
+	in.Sites[0].Profile.Biography = biography
 	if counts := publishTeacherHomepagePostgresSnapshot(t, s, p, "initial", in).Counts; counts.Official != 1 || counts.Eligible != 2 {
 		t.Fatalf("initial published projection: %+v", counts)
 	}
@@ -114,7 +118,7 @@ func TestTeacherHomepagePostgresProjectionAndAdmission(t *testing.T) {
 	}
 	profile := teacher.TeacherHomepage
 	if profile.Email != "\uE000" || profile.Phone != "\uE000" ||
-		profile.OfficeLocation != "\uE000" || profile.HireDate != "2023-08" ||
+		profile.OfficeLocation != "\uE000" || profile.HireDate != "2023-08" || profile.Biography != maskedBiography ||
 		len(profile.Sections) != 1 || profile.Sections[0].Text != "Synthetic publication" ||
 		len(profile.Fields) != 1 || profile.Fields[0].Value != "A field from the website" ||
 		profile.Photo == nil || profile.Photo.Width != 2 || profile.Photo.Height != 3 {
@@ -122,9 +126,19 @@ func TestTeacherHomepagePostgresProjectionAndAdmission(t *testing.T) {
 	}
 	summary, err := s.ReadSummaryWithTeacherHomepage(ctx, p, "official")
 	if err != nil || summary.Object.TeacherHomepage == nil || summary.Object.TeacherHomepage.Photo == nil ||
-		summary.Object.TeacherHomepage.Photo.URL != profile.Photo.URL || summary.Object.Biography != directoryTitle ||
+		summary.Object.TeacherHomepage.Photo.URL != profile.Photo.URL || summary.Object.TeacherHomepage.Biography != maskedBiography ||
+		summary.Object.Biography != directoryTitle ||
 		summary.Department == nil || summary.Department.ID != "dept" {
 		t.Fatalf("homepage lost from learner summary: %+v %v", summary, err)
+	}
+	initial, err := s.ReadTeacherHomepage(ctx, p, "official")
+	if err != nil || !initial.ContactsAvailable || initial.Profile == nil || initial.Profile.Biography != maskedBiography {
+		t.Fatalf("default homepage did not mask repeated contacts: %+v %v", initial, err)
+	}
+	revealed, err := s.ReadTeacherHomepageWithContacts(ctx, p, "official")
+	if err != nil || revealed.Profile == nil || revealed.Profile.Biography != biography || revealed.Profile.Phone != "555-0100" ||
+		revealed.Profile.OfficeLocation != "Synthetic lab" {
+		t.Fatalf("explicit reveal did not return current permitted values: %+v %v", revealed, err)
 	}
 	page, err := s.ReadList(ctx, p, c.Filter{Kind: "teacher", Limit: 20})
 	if err != nil || len(page.Items) != 2 {
@@ -167,7 +181,7 @@ func TestTeacherHomepagePostgresReviewPaginationAndScope(t *testing.T) {
 		offline.Items[0].Present || offline.Items[0].Reason != "site_unavailable" {
 		t.Fatalf("unavailable detail is pending for review: %+v %v", offline, err)
 	}
-	legacy, err := s.ReadUnmatchedTeacherSites(ctx, p, "school", "", "", 10)
+	legacy, err := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 10})
 	if err != nil || legacy.Total != 2 || len(legacy.Items) != 2 || legacy.ReasonCounts["unit_mismatch"] != 2 {
 		t.Fatalf("v2 snapshot did not preserve legacy unmatched response: %+v %v", legacy, err)
 	}
@@ -303,6 +317,15 @@ func TestTeacherHomepagePostgresDecisionAtomicity(t *testing.T) {
 		if rev != revisions[0] {
 			t.Fatalf("concurrent replays returned different revisions: %v", revisions)
 		}
+	}
+	diagnostic, err := s.SearchUnmatchedTeacherSites(ctx, p, c.UnmatchedTeacherSiteQuery{SchoolID: "school", Limit: 10})
+	if err != nil || diagnostic.Total != 2 || diagnostic.ReasonCounts["unit_mismatch"] != 2 ||
+		!slices.ContainsFunc(diagnostic.Items, func(item c.UnmatchedTeacherSite) bool { return item.SiteID == manualSite.SiteID }) {
+		t.Fatalf("manual binding changed the automatic matching results: %+v %v", diagnostic, err)
+	}
+	pending, err = s.ReadTeacherSiteReviews(ctx, p, c.TeacherReviewQuery{SchoolID: "school", Status: "pending", Query: "Legacy", Limit: 10})
+	if err != nil || pending.Total != 0 || len(pending.Items) != 0 {
+		t.Fatalf("manually bound site remains in the current review queue: %+v %v", pending, err)
 	}
 	var audits int
 	if err := repo.DB.QueryRowContext(ctx, `SELECT count(*) FROM catalog.audit

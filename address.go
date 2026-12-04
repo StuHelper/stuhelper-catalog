@@ -16,8 +16,12 @@ func (s *Service) ReadAddress(ctx context.Context, p Principal, kind, address st
 	if (kind != "course" && kind != "teacher") || len(address) == 0 || len(address) > 140 || strings.ContainsAny(address, "/\\") {
 		return Resolution{}, ErrInput
 	}
+	repo, ok := s.Repo.(snapshotRepository)
+	if !ok {
+		return Resolution{}, ErrUnavailable
+	}
 	var out Resolution
-	err = s.Repo.Transaction(ctx, func(t Transaction) error {
+	err = repo.ReadSnapshot(ctx, func(t Transaction) error {
 		id, err := t.AddressObjectID(school, kind, address)
 		if errors.Is(err, ErrNotFound) && ValidID(address) {
 			id = address

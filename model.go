@@ -172,6 +172,11 @@ type Replay struct {
 type Repository interface {
 	Transaction(context.Context, func(Transaction) error) error
 }
+
+type snapshotRepository interface {
+	ReadSnapshot(context.Context, func(Transaction) error) error
+}
+
 type Transaction interface {
 	RecordView(string, Object, time.Time) (bool, error)
 	DiscoveryCurrent(string, []string) ([]DiscoveryDocument, error)
