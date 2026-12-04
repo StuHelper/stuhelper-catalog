@@ -307,6 +307,55 @@ func TestTeacherRefreshAuditAtomicityAndHTTPBoundary(t *testing.T) {
 	request("GET", "/api/v1/catalog/admin/schools/school/teacher-sites/unmatched?reason=unknown", "", 400)
 }
 
+func TestTeacherRefreshPersistsFailureDiagnosticForMaintenance(t *testing.T) {
+	s, p, _ := refreshFixture(t)
+	ctx := context.Background()
+	run, err := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "diagnostic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimTeacherRefresh(ctx, p, "school"); err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := c.TeacherRefreshDiagnostic{Code: "unrecognized_tab_body", Stage: "detail", URLCategory: "column"}
+	invalid := diagnostic
+	invalid.URLCategory = "https://example.test/fixture-private"
+	if _, err := s.CompleteTeacherRefresh(ctx, p, run.ID, c.TeacherRefreshCompletion{
+		FailureReason: "crawl_failed", FailureDiagnostic: &invalid,
+	}); !errors.Is(err, c.ErrInput) {
+		t.Fatal("invalid diagnostic accepted", err)
+	}
+	if _, err := s.CompleteTeacherRefresh(ctx, p, run.ID, c.TeacherRefreshCompletion{
+		FailureReason: "crawl_failed", FailureDiagnostic: &diagnostic,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo := s.Repo.(*postgres.Repository)
+	var raw []byte
+	if err := repo.DB.QueryRowContext(ctx, `SELECT data->'failure_diagnostic' FROM catalog.teacher_refresh_runs WHERE id=$1`, run.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var stored c.TeacherRefreshDiagnostic
+	if err := json.Unmarshal(raw, &stored); err != nil || stored != diagnostic {
+		t.Fatal(stored, err)
+	}
+	next, err := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "diagnostic-newer")
+	if err != nil || next.FailureDiagnostic != nil {
+		t.Fatal(next.Status, err)
+	}
+	if pruned, err := repo.PruneTeacherRefreshRuns(ctx, time.Now().Add(time.Minute), 10); err != nil || pruned != 1 {
+		t.Fatal(pruned, err)
+	}
+	replayed, err := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "diagnostic")
+	if err != nil || replayed.Status != "failed" || replayed.FailureDiagnostic == nil || *replayed.FailureDiagnostic != diagnostic {
+		t.Fatal(replayed.Status, replayed.FailureDiagnostic, err)
+	}
+	public, err := json.Marshal(replayed)
+	if err != nil || strings.Contains(string(public), "failure_diagnostic") || strings.Contains(string(public), diagnostic.Code) {
+		t.Fatal("maintenance diagnostic escaped the public contract", err)
+	}
+}
+
 func TestTeacherRefreshUnmatchedKeywordSearchLiteralAndCursorScope(t *testing.T) {
 	s, p, snapshot := refreshFixture(t)
 	ctx := context.Background()
