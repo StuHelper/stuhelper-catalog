@@ -27,16 +27,12 @@ capabilities:
   - catalog.directory
   - catalog.teacher-sites.read
   - catalog.teacher-sites.refresh
-  - catalog.teacher-sites.schedule.manage
   - catalog.teacher-sites.requests
 capability_requires:
   catalog.teacher-sites.read:
     - id: identity
       api: 1
   catalog.teacher-sites.refresh:
-    - id: identity
-      api: 1
-  catalog.teacher-sites.schedule.manage:
     - id: identity
       api: 1
   catalog.teacher-sites.requests:
