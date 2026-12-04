@@ -41,7 +41,10 @@ var addressSchema string
 //go:embed discovery_teachers.sql
 var discoveryTeachersSchema string
 
-var Schema = baseSchema + "\n" + courseSearchSchema + "\n" + activityCalendarSchema + "\n" + teacherHomepageRequestSchema + "\n" + portraitExclusionSchema + "\n" + departmentOrderSchema + "\n" + configuredProjectionSchema + "\n" + addressSchema + "\n" + discoveryTeachersSchema
+//go:embed issued_references.sql
+var issuedReferenceSchema string
+
+var Schema = baseSchema + "\n" + courseSearchSchema + "\n" + activityCalendarSchema + "\n" + teacherHomepageRequestSchema + "\n" + portraitExclusionSchema + "\n" + departmentOrderSchema + "\n" + configuredProjectionSchema + "\n" + addressSchema + "\n" + discoveryTeachersSchema + "\n" + issuedReferenceSchema
 
 type Repository struct {
 	// TeacherImageStorage overrides byte storage; nil uses the existing PostgreSQL rows.
