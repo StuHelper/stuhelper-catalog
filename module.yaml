@@ -359,6 +359,7 @@ scenario_tests:
   CAT-PROJECTION-01:
     - projection_test.go#TestDirectoryProjectionCutoffOrderingCountsAndAbsentOldCourses
   CAT-PROJECTION-02:
+    - configured_projection_test.go#TestPublishedDirectoryPolicySurvivesStartupAndFormatUpgrade
     - configured_projection_test.go#TestConfiguredProjectionResumesAndPublishesAtomically
     - configured_projection_test.go#TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput
     - configured_projection_test.go#TestConfiguredProjectionOldFormatKeepsNamedDepartmentPagination

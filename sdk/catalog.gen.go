@@ -1295,6 +1295,7 @@ type DirectoryPolicyCutoffSeason string
 
 // DirectoryProjectionRebuildInput defines model for DirectoryProjectionRebuildInput.
 type DirectoryProjectionRebuildInput struct {
+	// Policy 提交要随目录重建发布的完整规则。省略时沿用已发布规则。新规则随重建成功的版本生效，并在进程重启后持续有效。
 	Policy *DirectoryPolicy `json:"policy,omitempty"`
 }
 

@@ -46,7 +46,7 @@ func (t *transaction) tryProjectionLock(key string) error {
 	}
 	return nil
 }
-func (t *transaction) AdvanceConfiguredProjection(school string, policy c.DirectoryPolicy, at time.Time, actor string) (int64, int, bool, error) {
+func (t *transaction) AdvanceConfiguredProjection(school string, bootstrapPolicy c.DirectoryPolicy, at time.Time, actor string) (int64, int, bool, error) {
 	if _, err := t.tx.ExecContext(t.ctx, `SET LOCAL statement_timeout='100s'; SET LOCAL lock_timeout='1s'; SET LOCAL jit=off`); err != nil {
 		return 0, 0, false, safe(err)
 	}
@@ -57,6 +57,17 @@ func (t *transaction) AdvanceConfiguredProjection(school string, policy c.Direct
 	if err != nil {
 		return 0, 0, false, err
 	}
+	if input.head != 0 && input.format == projectionFormat {
+		_, err := t.tx.ExecContext(t.ctx, `DELETE FROM catalog.projection_generations WHERE school_id=$1 AND build_step IS NOT NULL`, school)
+		return input.head, 0, err == nil, safe(err)
+	}
+	policy := bootstrapPolicy
+	if input.head != 0 {
+		policy = input.policy
+		if !policy.Valid() {
+			return 0, 0, false, c.ErrUnavailable
+		}
+	}
 	var version, base, revision int64
 	var step, format int
 	var raw []byte
@@ -65,9 +76,6 @@ func (t *transaction) AdvanceConfiguredProjection(school string, policy c.Direct
 	var report c.ProjectionReport
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		if input.head != 0 && input.format == projectionFormat && input.policy.Equal(policy) {
-			return input.head, 0, true, nil
-		}
 		if err = t.tryProjectionLock("projection-build"); err != nil {
 			return 0, 0, false, err
 		}
@@ -138,14 +146,10 @@ func (t *transaction) AdvanceConfiguredProjection(school string, policy c.Direct
 	return version, step, false, err
 }
 
-func (t *transaction) ConfiguredProjectionCurrent(school string, policy c.DirectoryPolicy) (bool, error) {
+func (t *transaction) ConfiguredProjectionCurrent(school string) (bool, error) {
 	var current bool
-	raw, err := json.Marshal(policy)
-	if err != nil {
-		return false, c.ErrInput
-	}
-	err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT FROM catalog.projection_heads h JOIN catalog.projection_generations g ON g.version=h.version
- WHERE h.school_id=$1 AND g.format_version=$2 AND h.policy=$3::jsonb)
- AND NOT EXISTS(SELECT FROM catalog.projection_generations WHERE school_id=$1 AND build_step IS NOT NULL)`, school, projectionFormat, string(raw)).Scan(&current)
+	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT FROM catalog.projection_heads h JOIN catalog.projection_generations g ON g.version=h.version
+ WHERE h.school_id=$1 AND g.format_version=$2)
+ AND NOT EXISTS(SELECT FROM catalog.projection_generations WHERE school_id=$1 AND build_step IS NOT NULL)`, school, projectionFormat).Scan(&current)
 	return current, safe(err)
 }
