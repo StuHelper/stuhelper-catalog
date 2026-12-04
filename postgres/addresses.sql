@@ -2,31 +2,32 @@
 CREATE TABLE IF NOT EXISTS catalog.addresses (
  school_id text NOT NULL, kind text NOT NULL CHECK(kind IN ('course','teacher')),
  address text NOT NULL, object_id text NOT NULL, base text NOT NULL, current boolean NOT NULL DEFAULT false,
- PRIMARY KEY(school_id,kind,address),
- CHECK(kind<>'teacher' OR address ~ '^[1-9][0-9]{4}$')
+ PRIMARY KEY(school_id,kind,address)
 );
+ALTER TABLE catalog.addresses DROP CONSTRAINT IF EXISTS addresses_check;
 CREATE UNIQUE INDEX IF NOT EXISTS catalog_current_address ON catalog.addresses(object_id) WHERE current;
 CREATE INDEX IF NOT EXISTS catalog_address_base ON catalog.addresses(object_id,base);
-CREATE TABLE IF NOT EXISTS catalog.address_usage (
- school_id text NOT NULL, pool text NOT NULL, used integer NOT NULL, PRIMARY KEY(school_id,pool)
-);
+DROP TABLE IF EXISTS catalog.address_usage;
 CREATE TABLE IF NOT EXISTS catalog.address_migration_receipt (
  version integer PRIMARY KEY, migrated_at timestamptz NOT NULL, teachers bigint NOT NULL, courses bigint NOT NULL
 );
 
+CREATE OR REPLACE FUNCTION catalog.is_opaque_address(typ text, addr text) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+ SELECT addr COLLATE "C" ~ ('^'||typ||'-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$')
+$$;
+
 CREATE OR REPLACE FUNCTION catalog.assign_address(school text, typ text, obj text, preferred text) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE candidate text; reserved text; n integer; usage_count integer; capacity integer;
+DECLARE candidate text; reserved text; n integer;
 BEGIN
- SELECT address INTO reserved FROM catalog.addresses WHERE object_id=obj AND base=preferred ORDER BY current DESC,address LIMIT 1;
+ SELECT address INTO reserved FROM catalog.addresses
+  WHERE object_id=obj AND base=preferred AND (preferred<>'' OR catalog.is_opaque_address(typ,address))
+  ORDER BY current DESC,address LIMIT 1;
  IF reserved IS NULL THEN
   FOR n IN 1..128 LOOP
    IF preferred='' THEN
-    IF typ='teacher' THEN
-     candidate:=(10000+floor(random()*90000)::int)::text;
-    ELSE
-     candidate:='course-'||(100000+floor(random()*900000)::int)::text;
-    END IF;
+    candidate:=typ||'-'||replace(gen_random_uuid()::text,'-','');
    ELSE
     candidate:=preferred || CASE WHEN n=1 THEN '' ELSE '-'||n::text END;
    END IF;
@@ -35,14 +36,6 @@ BEGIN
    EXIT WHEN reserved IS NOT NULL;
   END LOOP;
   IF reserved IS NULL THEN RAISE EXCEPTION 'catalog address allocation exhausted' USING ERRCODE='53000'; END IF;
-  IF preferred='' THEN
-   INSERT INTO catalog.address_usage VALUES(school,typ,1) ON CONFLICT(school_id,pool)
-    DO UPDATE SET used=catalog.address_usage.used+1 RETURNING used INTO usage_count;
-   capacity:=CASE WHEN typ='teacher' THEN 90000 ELSE 900000 END;
-   IF usage_count=capacity*8/10 THEN
-    RAISE WARNING 'catalog address pool reached 80 percent: pool=%, used=%, capacity=%',typ,usage_count,capacity;
-   END IF;
-  END IF;
  END IF;
  UPDATE catalog.addresses SET current=false WHERE object_id=obj AND current AND address<>reserved;
  UPDATE catalog.addresses SET current=true WHERE object_id=obj AND address=reserved AND NOT current;
@@ -154,6 +147,19 @@ BEGIN
    PERFORM catalog.publish_projection_addresses(r.version);
   END LOOP;
   INSERT INTO catalog.address_migration_receipt SELECT 2,clock_timestamp(),count(*) FILTER(WHERE kind='teacher'),count(*) FILTER(WHERE kind='course') FROM catalog.addresses WHERE current;
+ END IF;
+ IF NOT EXISTS(SELECT FROM catalog.address_migration_receipt WHERE version=3) THEN
+  FOR r IN SELECT school_id,kind,object_id,base FROM catalog.addresses
+   WHERE current AND base='' AND NOT catalog.is_opaque_address(kind,address)
+   ORDER BY object_id COLLATE "C" LOOP
+   PERFORM catalog.assign_address(r.school_id,r.kind,r.object_id,r.base);
+  END LOOP;
+  INSERT INTO catalog.address_migration_receipt SELECT 3,clock_timestamp(),count(*) FILTER(WHERE kind='teacher'),count(*) FILTER(WHERE kind='course') FROM catalog.addresses WHERE current;
+ END IF;
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='catalog.addresses'::regclass AND conname='catalog_address_format') THEN
+  ALTER TABLE catalog.addresses ADD CONSTRAINT catalog_address_format CHECK(
+   NOT current OR (kind='course' AND base<>'') OR catalog.is_opaque_address(kind,address)
+  );
  END IF;
 END $$;
 

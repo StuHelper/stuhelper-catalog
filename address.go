@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"errors"
 	"strings"
 )
 
@@ -23,9 +22,7 @@ func (s *Service) ReadAddress(ctx context.Context, p Principal, kind, address st
 	var out Resolution
 	err = repo.ReadSnapshot(ctx, func(t Transaction) error {
 		id, err := t.AddressObjectID(school, kind, address)
-		if errors.Is(err, ErrNotFound) && ValidID(address) {
-			id = address
-		} else if err != nil {
+		if err != nil {
 			return err
 		}
 		obj, err := t.PublicObject(id)

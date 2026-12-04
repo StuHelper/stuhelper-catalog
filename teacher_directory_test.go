@@ -59,7 +59,7 @@ func TestTeacherDirectoryUnionFiltersEveryReadBeforePagination(t *testing.T) {
 	}
 	for _, query := range []string{"", "teacher"} {
 		page, err := s.ReadList(ctx, p, c.Filter{Kind: "teacher", Query: query, IncludeInactive: true, Limit: 2})
-		if err != nil || len(page.Items) != 2 || page.Next != "teacher2" {
+		if err != nil || len(page.Items) != 2 || page.Items[1].ID != "teacher2" || page.Next == "" || page.Next == "teacher2" {
 			t.Fatal("first page", page, err)
 		}
 		page, err = s.ReadList(ctx, p, c.Filter{Kind: "teacher", Query: query, After: page.Next, IncludeInactive: true, Limit: 2})

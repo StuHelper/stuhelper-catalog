@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "StuHelper Catalog",
-    "version": "0.24.0"
+    "version": "0.25.0"
   },
   "servers": [
     {
@@ -13,6 +13,12 @@
     "/api/v1/catalog/objects": {
       "get": {
         "operationId": "listObjects",
+        "x-stuhelper-guard-variant": {
+          "in": "query",
+          "parameter": "kind",
+          "value": "teacher",
+          "category": "teacher.list"
+        },
         "responses": {
           "200": {
             "description": "Success",
@@ -160,8 +166,10 @@
           {
             "in": "query",
             "name": "after",
+            "description": "延续当前用户与筛选条件的服务端游标。单页最多 100 条，最多 100 页。无效游标返回 400。",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 1024
             }
           },
           {
@@ -202,12 +210,14 @@
             "description": "普通目录不返回停用对象，传 true 返回 400 invalid_input；管理端使用 /catalog/admin/objects。"
           }
         ],
-        "description": "读取当前学校的可展示目录投影，当前内容权限在每次请求时检查。Catalog 持有平台起始学期（2023 年秋季）。课程须在目录截止学期及以后有开课记录，目录截止学期可进一步收窄。kind=term 仅返回范围内且有可见课程的学期，按 term_order_key 降序、ID 升序分页，前端保持返回顺序。其他类型按 ID 升序。 体育项目作为 kind=course 条目返回 course_type=sports_project。按项目 course_id 查询教师，筛选计数按项目去重。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 kind=teacher&course_id=…、kind=course&teacher_id=… 和 kind=term 保持可用；授课事实只用于计算关联，不返回教学班。"
+        "description": "读取当前学校的可展示目录投影，当前内容权限在每次请求时检查。Catalog 持有平台起始学期（2023 年秋季）。课程须在目录截止学期及以后有开课记录，目录截止学期可进一步收窄。kind=term 仅返回范围内且有可见课程的学期，按 term_order_key 降序、ID 升序分页，前端保持返回顺序。其他类型按 ID 升序。 体育项目作为 kind=course 条目返回 course_type=sports_project。按项目 course_id 查询教师，筛选计数按项目去重。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 kind=teacher&course_id=…、kind=course&teacher_id=… 和 kind=term 保持可用；授课事实只用于计算关联，不返回教学班。",
+        "x-stuhelper-guard-category": "catalog.list"
       }
     },
     "/api/v1/catalog/objects/{id}": {
       "get": {
         "operationId": "getObject",
+        "x-stuhelper-guard-object": "id",
         "responses": {
           "200": {
             "description": "Success",
@@ -305,7 +315,8 @@
             "description": "设为 true 且官网姓名和资料可展示时返回 teacher_homepage。缺失、false 或姓名未获准展示时省略该字段。独立教师主页接口支持逐字段隐藏。"
           }
         ],
-        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 Courses outside the current visible directory projection return not_found, including direct links. 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 教师详情可选择附带可展示的主页资料。教师院系与职称仍取目录字段。"
+        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 Courses outside the current visible directory projection return not_found, including direct links. 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 教师详情可选择附带可展示的主页资料。教师院系与职称仍取目录字段。",
+        "x-stuhelper-guard-category": "catalog.detail"
       },
       "patch": {
         "operationId": "correctObject",
@@ -761,12 +772,14 @@
             "bearerAuth": []
           }
         ],
-        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 教学班相关 ID 与未知 ID 一样列入 missing_ids，不返回其对象。混合查询仍返回其余可见课程和教师。"
+        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 教学班相关 ID 与未知 ID 一样列入 missing_ids，不返回其对象。混合查询仍返回其余可见课程和教师。",
+        "x-stuhelper-guard-category": "catalog.detail"
       }
     },
     "/api/v1/catalog/objects/{id}/summary": {
       "get": {
         "operationId": "getObjectSummary",
+        "x-stuhelper-guard-object": "id",
         "parameters": [
           {
             "name": "id",
@@ -864,7 +877,8 @@
             "bearerAuth": []
           }
         ],
-        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 Courses outside the current visible directory projection return not_found, including direct links. 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 include_teacher_homepage 参数仅作用于摘要主对象 object。"
+        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 Courses outside the current visible directory projection return not_found, including direct links. 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 include_teacher_homepage 参数仅作用于摘要主对象 object。",
+        "x-stuhelper-guard-category": "catalog.detail"
       }
     },
     "/api/v1/catalog/objects/{id}/merge-preview": {
@@ -1404,6 +1418,12 @@
     "/api/v1/catalog/addresses/{kind}/{address}": {
       "get": {
         "operationId": "resolveCatalogAddress",
+        "x-stuhelper-guard-variant": {
+          "in": "path",
+          "parameter": "kind",
+          "value": "teacher",
+          "category": "teacher.detail"
+        },
         "responses": {
           "200": {
             "description": "Success",
@@ -1504,7 +1524,8 @@
             }
           }
         ],
-        "description": "按当前学校和对象类型解析当前地址、旧地址或旧内部 ID。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。"
+        "description": "按当前学校和对象类型解析目录发布的地址。有效的课程号别名仍可解析，旧教师短号和内部标识返回 404。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。",
+        "x-stuhelper-guard-category": "catalog.detail"
       }
     },
     "/api/v1/catalog/objects/{id}/resolution": {
@@ -1597,7 +1618,8 @@
             }
           }
         ],
-        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。"
+        "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。",
+        "x-stuhelper-guard-category": "catalog.detail"
       }
     },
     "/api/v1/catalog/admin/objects": {
@@ -2698,6 +2720,12 @@
     "/api/v1/catalog/directory": {
       "get": {
         "operationId": "listDirectory",
+        "x-stuhelper-guard-variant": {
+          "in": "query",
+          "parameter": "kind",
+          "value": "teacher",
+          "category": "teacher.list"
+        },
         "responses": {
           "200": {
             "description": "Success",
@@ -2903,6 +2931,7 @@
             "in": "query",
             "name": "after",
             "required": false,
+            "description": "延续当前用户、筛选条件和目录投影的服务端游标。单页最多 100 条，最多 100 页。无效游标返回 400。",
             "schema": {
               "type": "string",
               "maxLength": 4096
@@ -2920,7 +2949,8 @@
             }
           }
         ],
-        "description": "Current visible course/teacher directory, stable sort with ID tie-break and filter-bound cursor. Categories count distinct courses after all filters except category_id. Department groups respect all current filters. Classification filters apply to the same offering/class. Teacher rows and counts require T2 persisted marking; absent marker enforcement returns 503. Scores are read in bounded batches from owning modules, without per-row queries. Catalog membership is cached with transactional revision invalidation; ratings and heat are always current. 目录成员和分面来自同一持久投影版本，实时评分与热度按 ID 关联。游标绑定投影版本，目录重建后，旧游标返回 409，应从第一页重新读取。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。"
+        "description": "Current visible course/teacher directory, stable sort with ID tie-break and filter-bound cursor. Categories count distinct courses after all filters except category_id. Department groups respect all current filters. Classification filters apply to the same offering/class. Teacher rows and counts require T2 persisted marking; absent marker enforcement returns 503. Scores are read in bounded batches from owning modules, without per-row queries. Catalog membership is cached with transactional revision invalidation; ratings and heat are always current. 目录成员和分面来自同一持久投影版本，实时评分与热度按 ID 关联。游标绑定投影版本，目录重建后，旧游标返回 409，应从第一页重新读取。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。",
+        "x-stuhelper-guard-category": "catalog.list"
       }
     },
     "/api/v1/catalog/me/recent-courses": {
@@ -3271,6 +3301,12 @@
     "/api/v1/catalog/filter-options": {
       "get": {
         "operationId": "getFilterOptions",
+        "x-stuhelper-guard-variant": {
+          "in": "query",
+          "parameter": "kind",
+          "value": "teacher",
+          "category": "teacher.list"
+        },
         "security": [
           {
             "bearerAuth": []
@@ -3371,7 +3407,8 @@
               }
             }
           }
-        }
+        },
+        "x-stuhelper-guard-category": "catalog.list"
       }
     },
     "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh": {
@@ -4163,7 +4200,8 @@
               }
             }
           }
-        }
+        },
+        "x-stuhelper-guard-category": "teacher.detail"
       }
     },
     "/api/v1/catalog/objects/{id}/teacher-homepage/photos/{photo_id}": {
@@ -4288,7 +4326,8 @@
               }
             }
           }
-        }
+        },
+        "x-stuhelper-guard-category": "teacher.detail"
       }
     },
     "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/review/sites": {
@@ -5037,7 +5076,8 @@
               }
             }
           }
-        }
+        },
+        "x-stuhelper-guard-category": "teacher.detail"
       }
     },
     "/api/v1/catalog/objects/{id}/teacher-homepage/images/{image_id}": {
@@ -5183,7 +5223,8 @@
               }
             }
           }
-        }
+        },
+        "x-stuhelper-guard-category": "teacher.detail"
       },
       "head": {
         "operationId": "headTeacherHomepageBodyImage",
@@ -5282,12 +5323,14 @@
           "503": {
             "description": "Required dependency unavailable"
           }
-        }
+        },
+        "x-stuhelper-guard-category": "teacher.detail"
       }
     },
     "/api/v1/catalog/objects/{id}/teacher-homepage": {
       "get": {
         "operationId": "getTeacherHomepage",
+        "x-stuhelper-guard-object": "id",
         "description": "沿用教师目录的当前内容准入和学校范围。profile 为应用字段白名单、人工覆盖与隐藏设置后的纯文本投影。当前公开教师可展示已审批的独立资料。无可展示资料、整页隐藏或已停止展示时返回空对象。禁止缓存。",
         "security": [
           {
@@ -5379,7 +5422,8 @@
               }
             }
           }
-        }
+        },
+        "x-stuhelper-guard-category": "teacher.detail"
       }
     },
     "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/homepage-counts": {
@@ -6534,7 +6578,7 @@
         "nullable": true,
         "additionalProperties": false,
         "properties": {
-          "address_id": {"type": "string", "readOnly": true, "description": "Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。"},
+          "address_id": {"type": "string", "readOnly": true, "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"},
           "id": {
             "type": "string"
           },
@@ -6705,7 +6749,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "address_id": {"type": "string", "readOnly": true, "description": "Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。"},
+          "address_id": {"type": "string", "readOnly": true, "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"},
           "id": {
             "type": "string"
           },
@@ -7335,7 +7379,7 @@
           "name"
         ],
         "properties": {
-          "address_id": {"type": "string", "readOnly": true, "description": "Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。"},
+          "address_id": {"type": "string", "readOnly": true, "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"},
           "id": {
             "type": "string"
           },

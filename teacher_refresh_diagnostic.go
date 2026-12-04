@@ -1,18 +1,63 @@
 package catalog
 
-import "slices"
-
 // TeacherRefreshDiagnostic is a maintenance receipt for a failed crawler run.
-// Only these fixed values may reach logs or storage.
 type TeacherRefreshDiagnostic struct {
-	Code        string `json:"code"`
-	Stage       string `json:"stage"`
+	Code        string                  `json:"code"`
+	Stage       string                  `json:"stage"`
+	URLCategory string                  `json:"url_category"`
+	Progress    *TeacherRefreshProgress `json:"progress,omitempty"`
+}
+
+// TeacherRefreshProgress is a point-in-time sample, including partial counts.
+type TeacherRefreshProgress struct {
+	Stage          string                        `json:"stage"`
+	SitesCompleted int64                         `json:"sites_completed"`
+	Requests       int64                         `json:"requests"`
+	LastRequest    TeacherRefreshRequestProgress `json:"last_request,omitzero"`
+}
+
+// TeacherRefreshRequestProgress summarizes the most recently started request.
+// For a request in flight, ElapsedMS is its age at the time of sampling.
+type TeacherRefreshRequestProgress struct {
 	URLCategory string `json:"url_category"`
+	ElapsedMS   int64  `json:"elapsed_ms"`
+	InFlight    bool   `json:"in_flight"`
+}
+
+func (p TeacherRefreshProgress) Valid() bool {
+	if !validTeacherRefreshStage(p.Stage) || p.Stage == "unknown" ||
+		p.SitesCompleted < 0 || p.SitesCompleted > teacherRefreshMaxSites ||
+		p.Requests < 0 || p.Requests > TeacherRefreshMaxRequests {
+		return false
+	}
+	if p.Requests == 0 {
+		return p.LastRequest == (TeacherRefreshRequestProgress{})
+	}
+	return validTeacherRefreshURLCategory(p.LastRequest.URLCategory) && p.LastRequest.URLCategory != "none" &&
+		p.LastRequest.ElapsedMS >= 0 && p.LastRequest.ElapsedMS <= teacherFullRefreshTimeout.Milliseconds()
+}
+
+func validTeacherRefreshStage(stage string) bool {
+	switch stage {
+	case "setup", "list", "detail", "snapshot", "unknown":
+		return true
+	default:
+		return false
+	}
+}
+
+func validTeacherRefreshURLCategory(category string) bool {
+	switch category {
+	case "none", "list", "homepage", "column", "public_field", "portrait", "body_image", "unknown":
+		return true
+	default:
+		return false
+	}
 }
 
 func (d TeacherRefreshDiagnostic) Valid() bool {
-	if !slices.Contains([]string{"setup", "list", "detail", "snapshot", "unknown"}, d.Stage) ||
-		!slices.Contains([]string{"none", "list", "homepage", "column", "public_field", "portrait", "body_image", "unknown"}, d.URLCategory) {
+	if !validTeacherRefreshStage(d.Stage) || !validTeacherRefreshURLCategory(d.URLCategory) ||
+		d.Progress != nil && !d.Progress.Valid() {
 		return false
 	}
 	switch d.Code {

@@ -193,7 +193,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 按当前学校和对象类型解析当前地址、旧地址或旧内部 ID。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。 */
+        /** @description 按当前学校和对象类型解析目录发布的地址。有效的课程号别名仍可解析，旧教师短号和内部标识返回 404。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。 */
         get: operations["resolveCatalogAddress"];
         put?: never;
         post?: never;
@@ -831,7 +831,7 @@ export interface components {
             code: string;
         };
         NullableObject: {
-            /** @description Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。 */
+            /** @description 当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。 */
             readonly address_id?: string;
             id: string;
             /** @enum {string} */
@@ -882,7 +882,7 @@ export interface components {
             readonly teacher_homepage?: components["schemas"]["TeacherHomepage"];
         } | null;
         Object: {
-            /** @description Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。 */
+            /** @description 当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。 */
             readonly address_id?: string;
             id: string;
             /** @enum {string} */
@@ -1043,7 +1043,7 @@ export interface components {
             changes: components["schemas"]["ImportChange"][];
         };
         Reference: {
-            /** @description Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。 */
+            /** @description 当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。 */
             readonly address_id?: string;
             id: string;
             kind: string;
@@ -1963,6 +1963,7 @@ export interface operations {
                 teacher_id?: string;
                 /** @description Trimmed literal case-insensitive name/alias search. For kind=school, numeric queries match the complete stored id/code exactly, or the last five digits of a ten-digit id/code. Numeric queries do not use substring matching. */
                 q?: string;
+                /** @description 延续当前用户与筛选条件的服务端游标。单页最多 100 条，最多 100 页。无效游标返回 400。 */
                 after?: string;
                 limit?: number;
                 /** @description 普通目录禁止使用此教学班粒度筛选，返回 403 forbidden；管理端使用 /catalog/admin/objects。 */
@@ -3899,6 +3900,7 @@ export interface operations {
                 /** @description 课程最高学分（含，0 至 100，仅 kind=course）；未知学分课程不匹配学分区间筛选。 */
                 credits_max?: number;
                 sort?: "hot" | "recommend" | "reviews" | "name";
+                /** @description 延续当前用户、筛选条件和目录投影的服务端游标。单页最多 100 条，最多 100 页。无效游标返回 400。 */
                 after?: string;
                 limit?: number;
             };

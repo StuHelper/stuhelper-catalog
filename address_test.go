@@ -33,7 +33,9 @@ func TestPublicAddressesKeepAliasesAndRequireAdmission(t *testing.T) {
 		}
 	}
 	check("B240012012", "course", "B240012012")
-	check("course", "course", "B240012012")
+	if _, err := s.ReadAddress(ctx, user, "course", "course"); !errors.Is(err, c.ErrNotFound) {
+		t.Fatalf("an internal identifier cannot serve as an address: %v", err)
+	}
 	in.Enrollments = nil
 	in.Objects = []c.Object{{ID: "second", SchoolID: "school", Kind: "course", Name: "second", Code: "B240012012"}, {ID: "unknown", SchoolID: "school", Kind: "course", Name: "unknown", Code: "path/invalid"}}
 	in.Revision++
@@ -42,7 +44,7 @@ func TestPublicAddressesKeepAliasesAndRequireAdmission(t *testing.T) {
 	}
 	check("B240012012-2", "second", "B240012012-2")
 	obj, err := s.ReadResolution(ctx, user, "unknown")
-	if err != nil || !regexp.MustCompile("^course-[1-9][0-9]{5}$").MatchString(obj.Object.AddressID) {
+	if err != nil || !regexp.MustCompile(`^course-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$`).MatchString(obj.Object.AddressID) {
 		t.Fatal(obj, err)
 	}
 	in.Objects = in.Objects[1:]
@@ -106,7 +108,7 @@ func TestAddressMigrationConcurrentTeacherReservations(t *testing.T) {
 	}
 	wg.Wait()
 	var total, unique, correct, descents int
-	err := db.QueryRow(`SELECT count(*),count(DISTINCT address),count(*) FILTER(WHERE address ~ '^[1-9][0-9]{4}$'),count(*) FILTER(WHERE address<prev)
+	err := db.QueryRow(`SELECT count(*),count(DISTINCT address),count(*) FILTER(WHERE address ~ '^teacher-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$'),count(*) FILTER(WHERE address<prev)
  FROM (SELECT address,lag(address) OVER(ORDER BY object_id) prev FROM catalog.addresses) a`).Scan(&total, &unique, &correct, &descents)
 	if err != nil || total != 25 || unique != 25 || correct != 25 || descents == 0 {
 		t.Fatal(total, unique, correct, descents, err)
@@ -132,6 +134,43 @@ func TestAddressMigrationConcurrentTeacherReservations(t *testing.T) {
 	}
 }
 
+func TestLegacyNumericTeacherAddressStopsResolvingAfterUpgrade(t *testing.T) {
+	ctx := context.Background()
+	repo, db := database(t)
+	s := &c.Service{Repo: repo, ReadAccess: &readAccess{}}
+	admin := c.Principal{Subject: "issuer:admin", Schools: []string{"school"}, CanImport: true}
+	user := c.Principal{Subject: "issuer:student"}
+	if _, err := s.Import(ctx, admin, "seed", c.Import{
+		SchoolID: "school", SourceID: "fixture", Revision: 1, FetchedAt: time.Now(),
+		Objects: []c.Object{
+			{ID: "school", SchoolID: "school", Kind: "school", Name: "Synthetic School"},
+			{ID: "teacher", SchoolID: "school", Kind: "teacher", Name: "Synthetic Teacher"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ALTER TABLE catalog.addresses DROP CONSTRAINT IF EXISTS catalog_address_format;
+ DELETE FROM catalog.addresses WHERE object_id='teacher';
+ DELETE FROM catalog.address_migration_receipt WHERE version=3;
+ INSERT INTO catalog.addresses(school_id,kind,address,object_id,base,current) VALUES('school','teacher','12345','teacher','',true)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadAddress(ctx, user, "teacher", "12345"); !errors.Is(err, c.ErrNotFound) {
+		t.Fatalf("the previous short numeric address still resolves: %v", err)
+	}
+	resolution, err := s.ReadResolution(ctx, user, "teacher")
+	if err != nil || !regexp.MustCompile(`^teacher-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$`).MatchString(resolution.Object.AddressID) {
+		t.Fatalf("the existing teacher has no opaque address: %+v, %v", resolution.Object, err)
+	}
+	actual, err := s.ReadAddress(ctx, user, "teacher", resolution.Object.AddressID)
+	if err != nil || actual.Object.ID != "teacher" {
+		t.Fatalf("the opaque address lost the stored teacher identity: %+v, %v", actual.Object, err)
+	}
+}
+
 func TestProjectedAddressesPublishWithCompletedSourceImport(t *testing.T) {
 	s, p, db, _ := projectionFixture(t)
 	ctx := context.Background()
@@ -141,7 +180,7 @@ func TestProjectedAddressesPublishWithCompletedSourceImport(t *testing.T) {
 	if err := s.Repo.(*postgres.Repository).DB.QueryRow("SELECT current_user").Scan(&runtimeRole); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("REVOKE INSERT,UPDATE,DELETE ON catalog.addresses,catalog.address_usage,catalog.address_migration_receipt FROM " + runtimeRole); err != nil {
+	if _, err := db.Exec("REVOKE INSERT,UPDATE,DELETE ON catalog.addresses,catalog.address_migration_receipt FROM " + runtimeRole); err != nil {
 		t.Fatal(err)
 	}
 	page := func(ctx context.Context, key, code string, revision int64) error {
