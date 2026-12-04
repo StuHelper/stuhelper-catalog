@@ -13,17 +13,21 @@ func (t *transaction) BeginTeacherRefreshSnapshot() error {
 	return safe(err)
 }
 
-// Keep body-image quota evidence in maintenance storage. Existing Admin
-// clients validate the exact public refresh response shape.
+// Maintenance fields live in the task receipt. Existing Admin clients
+// validate the exact public refresh response shape.
 type storedTeacherRefresh struct {
 	c.TeacherRefreshRun
-	BodyImageQuotaExceeded *bool `json:"body_image_quota_exceeded,omitempty"`
+	BodyImageQuotaExceeded *bool                       `json:"body_image_quota_exceeded,omitempty"`
+	FailureDiagnostic      *c.TeacherRefreshDiagnostic `json:"failure_diagnostic,omitempty"`
 }
 
 func (v storedTeacherRefresh) run() c.TeacherRefreshRun {
 	if v.BodyImageQuotaExceeded != nil {
 		v.TeacherRefreshRun.BodyImageQuotaKnown = true
 		v.TeacherRefreshRun.BodyImageQuotaExceeded = *v.BodyImageQuotaExceeded
+	}
+	if v.FailureDiagnostic != nil && v.FailureDiagnostic.Valid() {
+		v.TeacherRefreshRun.FailureDiagnostic = v.FailureDiagnostic
 	}
 	return v.TeacherRefreshRun
 }
@@ -68,7 +72,7 @@ func (t *transaction) SaveTeacherRefresh(v c.TeacherRefreshRun) error {
 	if full {
 		return c.ErrUnavailable
 	}
-	stored := storedTeacherRefresh{TeacherRefreshRun: v}
+	stored := storedTeacherRefresh{TeacherRefreshRun: v, FailureDiagnostic: v.FailureDiagnostic}
 	if v.BodyImageQuotaKnown || v.BodyImageQuotaExceeded {
 		stored.BodyImageQuotaExceeded = &v.BodyImageQuotaExceeded
 	}
