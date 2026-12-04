@@ -25,7 +25,8 @@ func (r *Repository) CheckIssuedReferences(ctx context.Context) error {
 }
 
 func (r *Repository) PublicReferences(ctx context.Context, ids []string) (map[string]string, error) {
-	return r.readReferencePairs(ctx, `SELECT id,$1||public_reference::text FROM catalog.objects WHERE id=ANY($2::text[]) AND public_reference IS NOT NULL`, ids)
+	return r.readReferencePairs(ctx, `SELECT id,COALESCE($1||public_reference::text,id) FROM catalog.objects
+ WHERE id=ANY($2::text[]) AND (public_reference IS NOT NULL OR kind='school')`, ids)
 }
 
 func (r *Repository) InternalReferences(ctx context.Context, public []string) (map[string]string, error) {

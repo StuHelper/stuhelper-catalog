@@ -104,9 +104,12 @@ func TestIssuedCatalogReferencesProtectManualImportsAndExistingObjects(t *testin
 	}
 	request(http.MethodGet, "/api/v1/catalog/objects/course-1", "", http.StatusBadRequest)
 	request(http.MethodGet, "/api/v1/catalog/objects/course-2", "", http.StatusBadRequest)
+	request(http.MethodGet, "/api/v1/catalog/objects/unknown-source-reference", "", http.StatusBadRequest)
+	request(http.MethodGet, "/api/v1/catalog/objects/school", "", http.StatusOK)
 	request(http.MethodGet, "/api/v1/catalog/o%62jects/course-1", "", http.StatusBadRequest)
 	request(http.MethodGet, "/api/v1/catalog/objects/lookup?ids=course-1", "", http.StatusBadRequest)
 	request(http.MethodGet, "/api/v1/resources?course_id=course-1", "", http.StatusBadRequest)
+	request(http.MethodGet, "/api/v1/resources?course_id=unknown-source-reference", "", http.StatusBadRequest)
 	detail := request(http.MethodGet, "/api/v1/catalog/objects/"+url.PathEscape(older.ID), "", http.StatusOK)
 	var object c.Object
 	if err := json.Unmarshal(detail.Body.Bytes(), &object); err != nil || object.ID != older.ID || object.Code != "CS101" {

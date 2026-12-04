@@ -12,7 +12,8 @@ import (
 const IssuedReferencePrefix = "cat-ref-v1:"
 
 // IssuedReferences is Catalog's persistent mapping for imports whose identifiers
-// don't have the fixed-width format of a managed source or projection.
+// don't have the fixed-width format of a managed source or projection. The
+// forward lookup returns public school codes mapped to themselves.
 type IssuedReferences interface {
 	PublicReferences(context.Context, []string) (map[string]string, error)
 	InternalReferences(context.Context, []string) (map[string]string, error)
@@ -62,7 +63,7 @@ func (c *Codec) issuedTransform(ctx context.Context, values []string, incoming b
 			raw[id] = true
 		}
 	}
-	if len(raw) == 0 && len(external) == 0 {
+	if !incoming && len(raw) == 0 && len(external) == 0 {
 		return unchanged, nil
 	}
 	forward, err := c.issued.PublicReferences(ctx, distinctIDs(raw))
@@ -79,16 +80,19 @@ func (c *Codec) issuedTransform(ctx context.Context, values []string, incoming b
 	return func(value string) (string, error) {
 		id, wrap := referencePart(value)
 		if incoming {
+			if id == "" {
+				return value, nil
+			}
 			if external[id] {
 				if decoded := reverse[id]; decoded != "" {
 					return wrap(decoded), nil
 				}
 				return "", errPublicReference
 			}
-			if forward[id] != "" {
-				return "", errPublicReference
+			if strings.HasPrefix(id, publicPrefix) || forward[id] == id {
+				return value, nil
 			}
-			return value, nil
+			return "", errPublicReference
 		}
 		if public := forward[id]; public != "" {
 			return wrap(public), nil
