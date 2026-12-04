@@ -78,6 +78,7 @@ scenario_tests:
     - guard_pagination_test.go#TestGuardCatalogCursorsBoundDepthAndReadScope
     - address_test.go#TestPublicAddressesKeepAliasesAndRequireAdmission
     - address_test.go#TestLegacyNumericTeacherAddressStopsResolvingAfterUpgrade
+    - issued_references_test.go#TestIssuedCatalogReferencesProtectManualImportsAndExistingObjects
     - publicids/middleware_test.go#TestCatalogIdentifiersRemainStableAcrossBusinessRoutes
     - publicids/middleware_test.go#TestCatalogIdentifierBoundaryRejectsRawLookupAndPreservesFileStreaming
   CAT-PROJECTION-07:

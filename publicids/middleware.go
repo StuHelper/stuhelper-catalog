@@ -2,6 +2,7 @@ package publicids
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,10 +24,14 @@ func (c *Codec) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r, scope, err := c.request(r)
 		if err != nil {
-			httpError(w, http.StatusBadRequest, "invalid_input")
+			if errors.Is(err, errReferenceStore) {
+				httpError(w, http.StatusServiceUnavailable, "unavailable")
+			} else {
+				httpError(w, http.StatusBadRequest, "invalid_input")
+			}
 			return
 		}
-		response := &publicResponse{ResponseWriter: w, content: c, scope: scope}
+		response := &publicResponse{ResponseWriter: w, content: c, scope: scope, ctx: r.Context()}
 		next.ServeHTTP(response, r)
 		response.finish()
 	})
@@ -34,16 +39,19 @@ func (c *Codec) Middleware(next http.Handler) http.Handler {
 
 func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 	request := r.Clone(r.Context())
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := c.requestIssued(request.Context(), request.URL, query); err != nil {
+		return nil, "", err
+	}
 	if err := mapURLPath(request.URL, c.internalID); err != nil {
 		return nil, "", err
 	}
 	// The underlying route retains its own cursor validation. This scope also
 	// stops an opaque token from being submitted to another route.
 	scope := request.URL.Path
-	query, err := url.ParseQuery(request.URL.RawQuery)
-	if err != nil {
-		return nil, "", err
-	}
 	for field, values := range query {
 		for i, value := range values {
 			switch {
@@ -63,7 +71,7 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 	// Catalog import creates source identifiers and does not take identifiers
 	// read from another public operation. It remains a privileged provider API.
 	if request.Body == nil || request.Body == http.NoBody || !isJSON(request.Header.Get("Content-Type")) ||
-		scope == "/api/v1/catalog/imports" || scope == "/api/v1/catalog/imports/preview" {
+		scope == "/api/v1/catalog/imports" || strings.HasPrefix(scope, "/api/v1/catalog/imports/") {
 		return request, scope, nil
 	}
 	defer request.Body.Close()
@@ -72,7 +80,9 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 		return nil, "", errPublicReference
 	}
 	if len(payload) > 0 {
-		payload, err = mapJSON(payload, func(field, value string) (string, error) {
+		payload, err = mapJSON(payload, func(data any) (any, error) {
+			return c.jsonIssued(request.Context(), scope, data, true)
+		}, func(field, value string) (string, error) {
 			if referenceField(field) || strings.HasPrefix(value, publicPrefix) {
 				return c.internalID(value)
 			}
@@ -170,7 +180,7 @@ func isJSON(value string) bool {
 	return err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
 }
 
-func mapJSON(payload []byte, translate func(string, string) (string, error)) ([]byte, error) {
+func mapJSON(payload []byte, prepare func(any) (any, error), translate func(string, string) (string, error)) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()
 	var data any
@@ -179,6 +189,10 @@ func mapJSON(payload []byte, translate func(string, string) (string, error)) ([]
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, errPublicReference
+	}
+	data, err := prepare(data)
+	if err != nil {
+		return nil, err
 	}
 	mapped, err := mapValue("", data, translate)
 	if err != nil {
@@ -221,6 +235,7 @@ type publicResponse struct {
 	http.ResponseWriter
 	content *Codec
 	scope   string
+	ctx     context.Context
 	body    bytes.Buffer
 	status  int
 	json    bool
@@ -236,7 +251,14 @@ func (w *publicResponse) WriteHeader(status int) {
 	w.status = status
 	w.json = isJSON(w.Header().Get("Content-Type"))
 	if !w.json {
-		w.linkHeaders()
+		if err := w.linkHeaders(); err != nil {
+			w.failed = true
+			w.Header().Del("Content-Length")
+			w.Header().Del("Location")
+			w.Header().Del("Content-Location")
+			httpError(w.ResponseWriter, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
@@ -244,6 +266,9 @@ func (w *publicResponse) WriteHeader(status int) {
 func (w *publicResponse) Write(data []byte) (int, error) {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
+	}
+	if w.failed {
+		return 0, io.ErrShortWrite
 	}
 	if !w.json {
 		return w.ResponseWriter.Write(data)
@@ -255,12 +280,32 @@ func (w *publicResponse) Write(data []byte) (int, error) {
 	return w.body.Write(data)
 }
 
-func (w *publicResponse) linkHeaders() {
-	for _, name := range []string{"Location", "Content-Location"} {
+func (w *publicResponse) linkHeaders() error {
+	var refs []string
+	collect := func(value string) (string, error) {
+		refs = append(refs, value)
+		return value, nil
+	}
+	names := []string{"Location", "Content-Location"}
+	for _, name := range names {
 		if value := w.Header().Get(name); value != "" {
-			w.Header().Set(name, w.content.externalLink(value))
+			_, _ = mapIssuedLink(value, collect)
 		}
 	}
+	translate, err := w.content.issuedTransform(w.ctx, refs, false)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if value := w.Header().Get(name); value != "" {
+			mapped, err := mapIssuedLink(value, translate)
+			if err != nil {
+				return err
+			}
+			w.Header().Set(name, w.content.externalLink(mapped))
+		}
+	}
+	return nil
 }
 
 func (w *publicResponse) finish() {
@@ -273,7 +318,9 @@ func (w *publicResponse) finish() {
 	payload := w.body.Bytes()
 	var err error
 	if len(payload) > 0 && !w.failed {
-		payload, err = mapJSON(payload, func(field, value string) (string, error) {
+		payload, err = mapJSON(payload, func(data any) (any, error) {
+			return w.content.jsonIssued(w.ctx, w.scope, data, false)
+		}, func(field, value string) (string, error) {
 			switch field {
 			case "next", "next_cursor", "nextCursor":
 				if w.scope != "/api/v1/catalog/me/enrollments" {
@@ -283,8 +330,13 @@ func (w *publicResponse) finish() {
 			return w.content.externalLink(w.content.externalID(value)), nil
 		})
 	}
+	if err == nil && !w.failed {
+		err = w.linkHeaders()
+	}
 	if w.failed || err != nil {
 		w.Header().Del("Content-Length")
+		w.Header().Del("Location")
+		w.Header().Del("Content-Location")
 		httpError(w.ResponseWriter, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
@@ -292,7 +344,6 @@ func (w *publicResponse) finish() {
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		w.Header().Del("ETag")
 	}
-	w.linkHeaders()
 	w.ResponseWriter.WriteHeader(w.status)
 	if len(payload) > 0 {
 		_, _ = w.ResponseWriter.Write(payload)

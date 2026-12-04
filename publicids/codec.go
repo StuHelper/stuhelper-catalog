@@ -26,6 +26,7 @@ var errPublicReference = errors.New("invalid public catalog reference")
 type Codec struct {
 	identityKey []byte
 	cursor      cipher.AEAD
+	issued      IssuedReferences
 }
 
 func New(key []byte) (*Codec, error) {
