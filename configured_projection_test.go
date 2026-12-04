@@ -2,6 +2,7 @@ package catalog_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -9,13 +10,60 @@ import (
 	c "github.com/StuHelper/stuhelper-catalog"
 )
 
-// A checkpoint is committed with its rows. A new process can continue the same
-// generation while all readers use the last complete one.
-func TestConfiguredProjectionResumesAndPublishesAtomically(t *testing.T) {
+func requireProjectionFormatUpgrade(t *testing.T, db *sql.DB, version int64) {
+	t.Helper()
+	if _, err := db.Exec(`UPDATE catalog.projection_generations SET format_version=0 WHERE version=$1`, version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishedDirectoryPolicySurvivesStartupAndFormatUpgrade(t *testing.T) {
 	s, p, db, old := projectionFixture(t)
 	ctx := context.Background()
 	policy := old.Policy
 	policy.ExcludedCourseNames = []string{"Current"}
+	if _, err := s.QueueDirectoryRebuild(ctx, p, "school", "hide-current", &policy); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := s.ExecuteDirectoryRebuild(ctx, p, "school"); err != nil || run == nil || run.Status != "succeeded" {
+		t.Fatalf("admin policy publication failed: %+v %v", run, err)
+	}
+	published, err := s.DirectoryProjection(ctx, p, "school")
+	if err != nil || !policy.Equal(published.Policy) {
+		t.Fatalf("published policy = %+v, want %+v: %v", published.Policy, policy, err)
+	}
+	current, err := s.ConfiguredProjectionCurrent(ctx, p, "school", old.Policy)
+	if err != nil || !current {
+		t.Fatalf("startup configuration overrode the published policy: %v, %v", current, err)
+	}
+	requireProjectionFormatUpgrade(t, db, published.Version)
+	for step := 0; step < 50; step++ {
+		version, _, done, err := s.AdvanceConfiguredProjection(ctx, p, "school", old.Policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !done {
+			continue
+		}
+		upgraded, err := s.DirectoryProjection(ctx, p, "school")
+		if err != nil || upgraded.Version != version || upgraded.Version <= published.Version || !policy.Equal(upgraded.Policy) {
+			t.Fatalf("format upgrade lost runtime policy: %+v, %v", upgraded, err)
+		}
+		if _, err := s.ReadSummary(ctx, p, "course"); !errors.Is(err, c.ErrNotFound) {
+			t.Fatalf("excluded course became visible after restart: %v", err)
+		}
+		return
+	}
+	t.Fatal("format upgrade did not finish")
+}
+
+// A checkpoint is committed with its rows. A new process can continue the same
+// generation while all readers use the last complete one.
+func TestConfiguredProjectionResumesAndPublishesAtomically(t *testing.T) {
+	s, p, db, old := projectionFixture(t)
+	requireProjectionFormatUpgrade(t, db, old.Version)
+	ctx := context.Background()
+	policy := old.Policy
 	type publisher interface {
 		AdvanceConfiguredProjection(context.Context, c.Principal, string, c.DirectoryPolicy) (int64, int, bool, error)
 	}
@@ -84,8 +132,8 @@ func TestConfiguredProjectionResumesAndPublishesAtomically(t *testing.T) {
 	if !done {
 		t.Fatal("never published")
 	}
-	if _, err = s.ReadSummary(ctx, p, "course"); !errors.Is(err, c.ErrNotFound) {
-		t.Fatal("new policy not active", err)
+	if !active.Policy.Equal(old.Policy) {
+		t.Fatal("resuming changed the published policy")
 	}
 	if _, _, done, err = advance(ctx); err != nil || !done {
 		t.Fatal("unnecessary rebuild", err)
@@ -94,6 +142,7 @@ func TestConfiguredProjectionResumesAndPublishesAtomically(t *testing.T) {
 
 func TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput(t *testing.T) {
 	s, p, db, old := projectionFixture(t)
+	requireProjectionFormatUpgrade(t, db, old.Version)
 	type publisher interface {
 		AdvanceConfiguredProjection(context.Context, c.Principal, string, c.DirectoryPolicy) (int64, int, bool, error)
 	}
@@ -102,7 +151,6 @@ func TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput(t *testing.T) {
 		t.Fatal("configured projection worker missing")
 	}
 	policy := old.Policy
-	policy.HiddenCategoryNames = []string{"Visible category"}
 	ctx := context.Background()
 	first, _, _, err := w.AdvanceConfiguredProjection(ctx, p, "school", policy)
 	if err != nil {
@@ -141,10 +189,8 @@ func TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput(t *testing.T) {
 
 func TestConfiguredProjectionOldFormatKeepsNamedDepartmentPagination(t *testing.T) {
 	s, p, db, old := projectionFixture(t)
+	requireProjectionFormatUpgrade(t, db, old.Version)
 	ctx := context.Background()
-	if _, err := db.Exec(`UPDATE catalog.projection_generations SET format_version=0 WHERE version=$1`, old.Version); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.Exec(`UPDATE catalog.projection_objects SET department_sort_order=NULL WHERE version=$1 AND kind='department'`, old.Version); err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +214,9 @@ func TestConfiguredProjectionOldFormatKeepsNamedDepartmentPagination(t *testing.
 
 func TestConfiguredProjectionCanceledStatementDoesNotStopWriters(t *testing.T) {
 	s, p, db, old := projectionFixture(t)
+	requireProjectionFormatUpgrade(t, db, old.Version)
 	ctx := context.Background()
 	policy := old.Policy
-	policy.HiddenCategoryNames = []string{"Visible category"}
 	generation, _, _, err := s.AdvanceConfiguredProjection(ctx, p, "school", policy)
 	if err != nil {
 		t.Fatal(err)

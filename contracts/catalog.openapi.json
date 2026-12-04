@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "StuHelper Catalog",
-    "version": "0.25.0"
+    "version": "0.26.0"
   },
   "servers": [
     {
@@ -7220,6 +7220,7 @@
       "MergeInput": {
         "type": "object",
         "additionalProperties": false,
+        "description": "使用来源和目标的当前修订生成合并预览；执行合并时提交对应的预览令牌。服务端自动记录操作审计。",
         "properties": {
           "target_id": {
             "type": "string"
@@ -7230,11 +7231,6 @@
           "target_revision": {
             "type": "integer"
           },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
-          },
           "preview_token": {
             "type": "string"
           }
@@ -7242,8 +7238,7 @@
         "required": [
           "target_id",
           "source_revision",
-          "target_revision",
-          "reason"
+          "target_revision"
         ]
       },
       "MergePreview": {
@@ -7273,23 +7268,18 @@
       "ObjectState": {
         "type": "object",
         "additionalProperties": false,
+        "description": "使用对象当前修订指定启用或停用状态。服务端自动记录操作审计。",
         "properties": {
           "revision": {
             "type": "integer"
           },
           "inactive": {
             "type": "boolean"
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
           }
         },
         "required": [
           "revision",
-          "inactive",
-          "reason"
+          "inactive"
         ]
       },
       "Resolution": {
@@ -8699,6 +8689,7 @@
         "additionalProperties": false,
         "properties": {
           "policy": {
+            "description": "提交要随目录重建发布的完整规则。省略时沿用已发布规则。新规则随重建成功的版本生效，并在进程重启后持续有效。",
             "allOf": [{ "$ref": "#/components/schemas/DirectoryPolicy" }],
             "nullable": true
           }
@@ -9706,7 +9697,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2000,
-            "description": "向本人反馈的处理说明，待处理时省略。"
+            "description": "旧记录中的处理说明；当前处理结果见 status。"
           }
         }
       },
@@ -9742,10 +9733,10 @@
       "TeacherHomepageRequestDecisionInput": {
         "type": "object",
         "additionalProperties": false,
+        "description": "批准或拒绝教师主页申请。服务端自动记录结果并通知申请人。",
         "required": [
           "action",
-          "expected_revision",
-          "note"
+          "expected_revision"
         ],
         "properties": {
           "action": {
@@ -9765,12 +9756,6 @@
             "format": "int64",
             "minimum": 0,
             "description": "批准时必填，使用当前教师主页控制修订。拒绝时省略。"
-          },
-          "note": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000,
-            "description": "反馈给申请人的处理结论，去除首尾空白后须有内容。"
           }
         }
       },

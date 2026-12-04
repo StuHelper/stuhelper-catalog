@@ -87,7 +87,7 @@ func TestTeacherHomepageRequestsPostgresRejectsApprovalBeyondOverrideCapacity(t 
 	request := homepageAssertPending(t, homepageCall(t, h, http.MethodPost, homepageOwnRequests, homepageOwner, "extra-section",
 		`{"kind":"supplement","field":{"field":"sections","label":"Additional section"},"value":{"text":"New section"},"message":"Please add this research description"}`, http.StatusOK))
 	path := homepageAdminRequests + "/" + request.ID
-	body := fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":%d,"note":"Accepted source information"}`, revision)
+	body := fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":%d}`, revision)
 	response := homepageCall(t, h, http.MethodPut, path+"/decision", homepageAdmin, "approve-section", body, http.StatusConflict)
 	if code := homepageDecode[map[string]string](t, response)["code"]; code != "teacher_homepage_capacity_exceeded" {
 		t.Fatalf("expected the capacity code, got %q", code)
@@ -99,7 +99,7 @@ func TestTeacherHomepageRequestsPostgresRejectsApprovalBeyondOverrideCapacity(t 
 		t.Fatal("an unsuccessful approval changed the control revision, publication status or resolution audit")
 	}
 	revision = homepageSet(t, h, revision, "visible", homepageRulesJSON(t, homepageTextRules("sections", 63)), "free-section-slot")
-	body = fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":%d,"note":"Accepted source information"}`, revision)
+	body = fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":%d}`, revision)
 	approved := homepageDecode[homepageRequestReceipt](t, homepageCall(t, h, http.MethodPut, path+"/decision", homepageAdmin, "approve-section", body, http.StatusOK))
 	profile := homepagePublicProfile(t, h, homepagePublic)
 	if approved.Status != "approved" || profile == nil || len(profile.Sections) != 64 ||

@@ -328,7 +328,7 @@ func TestDirectoryProjectionAutoRebuildAndCompleteImportBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.SetState(ctx, p, "new-course", "hide-new", c.ObjectState{Revision: object.Revision, Inactive: true, Reason: "Synthetic hide"}); err != nil {
+	if _, err = s.SetState(ctx, p, "new-course", "hide-new", c.ObjectState{Revision: object.Revision, Inactive: true}); err != nil {
 		t.Fatal(err)
 	}
 	after, err = s.ReadFilterOptions(ctx, p, "course", "")
@@ -419,7 +419,7 @@ func TestDirectoryProjectionFailedSourceImportFencesPublicationUntilRetry(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.SetState(ctx, p, "course", "concurrent-state", c.ObjectState{Revision: object.Revision, Inactive: true, Reason: "Synthetic concurrent mutation"}); !errors.Is(err, c.ErrConflict) {
+	if _, err = s.SetState(ctx, p, "course", "concurrent-state", c.ObjectState{Revision: object.Revision, Inactive: true}); !errors.Is(err, c.ErrConflict) {
 		t.Fatal("mutation published partial source", err)
 	}
 	if _, err = s.Read(ctx, p, "pending"); !errors.Is(err, c.ErrNotFound) {

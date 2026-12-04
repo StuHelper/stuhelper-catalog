@@ -86,7 +86,7 @@ func TestSummaryAndEnrollmentKeepMergedRelations(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pair := range [][2]string{{"course", "copy"}, {"teacher", "teacher2"}} {
-		request := c.MergeInput{TargetID: pair[1], SourceRevision: 1, TargetRevision: 1, Reason: "Confirmed duplicate"}
+		request := c.MergeInput{TargetID: pair[1], SourceRevision: 1, TargetRevision: 1}
 		preview, err := s.PreviewMerge(ctx, p, pair[0], request)
 		if err != nil {
 			t.Fatal(err)

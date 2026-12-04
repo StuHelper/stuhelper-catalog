@@ -194,7 +194,7 @@ func TestActivityViewAliasesShareCanonicalDeduplication(t *testing.T) {
 	if _, e := s.Import(ctx, p, "seed-alias", in); e != nil {
 		t.Fatal(e)
 	}
-	merge := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, Reason: "duplicate"}
+	merge := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1}
 	preview, e := s.PreviewMerge(ctx, p, "old-course", merge)
 	if e != nil {
 		t.Fatal(e)

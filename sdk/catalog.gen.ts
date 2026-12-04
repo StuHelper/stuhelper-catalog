@@ -1006,11 +1006,11 @@ export interface components {
             /** @description 截止学期及以后纳入当前投影的开课记录数量。 */
             offering_count: number;
         };
+        /** @description 使用来源和目标的当前修订生成合并预览；执行合并时提交对应的预览令牌。服务端自动记录操作审计。 */
         MergeInput: {
             target_id: string;
             source_revision: number;
             target_revision: number;
-            reason: string;
             preview_token?: string;
         };
         MergePreview: {
@@ -1019,10 +1019,10 @@ export interface components {
             aliases: number;
             preview_token: string;
         };
+        /** @description 使用对象当前修订指定启用或停用状态。服务端自动记录操作审计。 */
         ObjectState: {
             revision: number;
             inactive: boolean;
-            reason: string;
         };
         Resolution: {
             object: components["schemas"]["Object"];
@@ -1438,6 +1438,7 @@ export interface components {
             failure_reason: string;
         };
         DirectoryProjectionRebuildInput: {
+            /** @description 提交要随目录重建发布的完整规则。省略时沿用已发布规则。新规则随重建成功的版本生效，并在进程重启后持续有效。 */
             policy?: components["schemas"]["DirectoryPolicy"] | null;
         };
         DirectoryProjectionStatus: {
@@ -1779,7 +1780,7 @@ export interface components {
              * @description 处理完成时间，待处理时省略。
              */
             resolved_at?: string;
-            /** @description 向本人反馈的处理说明，待处理时省略。 */
+            /** @description 旧记录中的处理说明；当前处理结果见 status。 */
             resolution_note?: string;
         };
         TeacherHomepageRequestPage: {
@@ -1790,6 +1791,7 @@ export interface components {
             /** @description 下一页游标，空字符串表示末页。 */
             next: string;
         };
+        /** @description 批准或拒绝教师主页申请。服务端自动记录结果并通知申请人。 */
         TeacherHomepageRequestDecisionInput: {
             /** @enum {string} */
             action: "approve" | "reject";
@@ -1800,8 +1802,6 @@ export interface components {
              * @description 批准时必填，使用当前教师主页控制修订。拒绝时省略。
              */
             expected_homepage_revision?: number;
-            /** @description 反馈给申请人的处理结论，去除首尾空白后须有内容。 */
-            note: string;
         };
         /** @description 默认投影用单个 U+E000 标示每处被遮盖的联系方式，包括非空的 email、phone 和 office_location。客户端在原位置渲染“查看联系方式”。源文本中的 U+E000 在展示前移除。 */
         TeacherHomepagePublicProfile: {

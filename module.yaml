@@ -305,6 +305,7 @@ scenario_tests:
     - timetable_test.go#TestTimetableTransactionNotificationAndMigration
   CAT-AUDIT-01:
     - audit_query_test.go#TestPublicAuditQuery
+    - operations_test.go#TestLifecycleHTTPWithoutManualReasonAuditsSuccessfulOperations
     - discovery_test.go#TestDiscoveryEventsRollbackMergeDeletionAndCurrent
     - discovery_test.go#TestProjectedDiscoveryUsesThePublishedTeachingRelations
   CAT-DISCOVERY-01:
@@ -358,6 +359,7 @@ scenario_tests:
   CAT-PROJECTION-01:
     - projection_test.go#TestDirectoryProjectionCutoffOrderingCountsAndAbsentOldCourses
   CAT-PROJECTION-02:
+    - configured_projection_test.go#TestPublishedDirectoryPolicySurvivesStartupAndFormatUpgrade
     - configured_projection_test.go#TestConfiguredProjectionResumesAndPublishesAtomically
     - configured_projection_test.go#TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput
     - configured_projection_test.go#TestConfiguredProjectionOldFormatKeepsNamedDepartmentPagination

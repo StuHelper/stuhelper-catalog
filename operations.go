@@ -6,7 +6,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -14,7 +13,6 @@ type MergeInput struct {
 	TargetID       string `json:"target_id"`
 	SourceRevision int64  `json:"source_revision"`
 	TargetRevision int64  `json:"target_revision"`
-	Reason         string `json:"reason"`
 	PreviewToken   string `json:"preview_token,omitempty"`
 }
 type MergePreview struct {
@@ -24,9 +22,8 @@ type MergePreview struct {
 	PreviewToken string `json:"preview_token"`
 }
 type ObjectState struct {
-	Revision int64  `json:"revision"`
-	Inactive bool   `json:"inactive"`
-	Reason   string `json:"reason"`
+	Revision int64 `json:"revision"`
+	Inactive bool  `json:"inactive"`
 }
 type Resolution struct {
 	Object Object   `json:"object"`
@@ -54,7 +51,7 @@ func mergePlan(t Transaction, p Principal, id string, in MergeInput) (MergePrevi
 	if err := maintainRead(p); err != nil {
 		return out, err
 	}
-	if !ValidID(id) || !ValidID(in.TargetID) || id == in.TargetID || strings.TrimSpace(in.Reason) == "" || !validText(in.Reason, 2000) {
+	if !ValidID(id) || !ValidID(in.TargetID) || id == in.TargetID {
 		return out, ErrInput
 	}
 	source, e := t.Object(id)
@@ -101,7 +98,7 @@ func mergePlan(t Transaction, p Principal, id string, in MergeInput) (MergePrevi
 	if len(ids)+len(targetIDs) > 1000 {
 		return out, ErrInput
 	}
-	out = MergePreview{source.Object, target.Object, len(ids), digest([]any{source, target, ids, targetIDs, in.Reason})}
+	out = MergePreview{source.Object, target.Object, len(ids), digest([]any{source, target, ids, targetIDs})}
 	return out, nil
 }
 func (s *Service) PreviewMerge(ctx context.Context, p Principal, id string, in MergeInput) (MergePreview, error) {
@@ -193,7 +190,8 @@ func (s *Service) Merge(ctx context.Context, p Principal, id, key string, in Mer
 		if plan.PreviewToken != in.PreviewToken {
 			return Object{}, Event{}, ErrConflict
 		}
-		if _, e = t.MergeAliases(id, in.TargetID, plan.Source.SchoolID, now, in.Reason); e != nil {
+		const operationCode = "catalog.merge"
+		if _, e = t.MergeAliases(id, in.TargetID, plan.Source.SchoolID, now, operationCode); e != nil {
 			return Object{}, Event{}, e
 		}
 		source, e := t.Object(id)
@@ -221,16 +219,13 @@ func (s *Service) Merge(ctx context.Context, p Principal, id, key string, in Mer
 		if e = t.SaveObject(target); e != nil {
 			return Object{}, Event{}, e
 		}
-		return target.Object, Event{Result: "success", ID: rk, Subject: id, Type: "catalog.merged.v1", Reason: "catalog.merge", SchoolID: target.Object.SchoolID, Actor: p.Subject, Revision: source.Object.Revision, Time: now}, nil
+		return target.Object, Event{Result: "success", ID: rk, Subject: id, Type: "catalog.merged.v1", Reason: operationCode, SchoolID: target.Object.SchoolID, Actor: p.Subject, Revision: source.Object.Revision, Time: now}, nil
 	})
 }
 
 func (s *Service) SetState(ctx context.Context, p Principal, id, key string, in ObjectState) (Object, error) {
 	if err := maintainRead(p); err != nil {
 		return Object{}, err
-	}
-	if !ValidID(id) || !ValidKey(key) || strings.TrimSpace(in.Reason) == "" || !validText(in.Reason, 2000) {
-		return Object{}, ErrInput
 	}
 	return s.maintainWrite(ctx, p, id, "state", key, in, func(t Transaction, old Record, rk string, now time.Time) (Object, Event, error) {
 		if old.Object.Revision != in.Revision || !slices.Contains([]string{"course", "teacher"}, old.Object.Kind) {
@@ -239,7 +234,6 @@ func (s *Service) SetState(ctx context.Context, p Principal, id, key string, in 
 		if old.Manual == nil {
 			old.Manual = map[string]string{}
 		}
-		old.Manual["inactive_reason"] = in.Reason
 		old.Manual["inactive"] = strconv.FormatBool(in.Inactive)
 		old.Object.Inactive = in.Inactive
 		old.Object.Revision++

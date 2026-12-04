@@ -5,13 +5,73 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	c "github.com/StuHelper/stuhelper-catalog"
-	"github.com/StuHelper/stuhelper-catalog/postgres"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/auditquery"
+	"github.com/StuHelper/stuhelper-catalog/httpapi"
+	"github.com/StuHelper/stuhelper-catalog/postgres"
 )
+
+func TestLifecycleHTTPWithoutManualReasonAuditsSuccessfulOperations(t *testing.T) {
+	s, admin, seed := fixture(t)
+	ctx := context.Background()
+	seed.Objects = append(seed.Objects, c.Object{ID: "course-dup", Kind: "course", SchoolID: "school", Name: "Duplicate course", Aliases: []string{}})
+	if _, err := s.Import(ctx, admin, "seed", seed); err != nil {
+		t.Fatal(err)
+	}
+	h := (httpapi.Handler{Service: s, Authenticate: func(*http.Request) (c.Principal, error) {
+		return admin, nil
+	}}).Routes()
+	post := func(path, key, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/catalog/objects/"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, req)
+		if out.Code != status {
+			t.Fatalf("%s = %d, want %d: %s", path, out.Code, status, out.Body)
+		}
+		return out
+	}
+	const oldPreview = `{"target_id":"course","source_revision":1,"target_revision":1,"reason":"legacy"}`
+	post("course-dup/merge-preview", "legacy-preview", oldPreview, http.StatusBadRequest)
+	const previewInput = `{"target_id":"course","source_revision":1,"target_revision":1}`
+	preview := homepageDecode[c.MergePreview](t, post("course-dup/merge-preview", "preview", previewInput, http.StatusOK))
+	mergeInput := fmt.Sprintf(`{"target_id":"course","source_revision":1,"target_revision":1,"preview_token":%q}`, preview.PreviewToken)
+	merged := homepageDecode[c.Object](t, post("course-dup/merge", "merge", mergeInput, http.StatusOK))
+	post("course-dup/merge", "merge", mergeInput, http.StatusOK)
+	post("course/state", "legacy-state", fmt.Sprintf(`{"revision":%d,"inactive":true,"reason":"legacy"}`, merged.Revision), http.StatusBadRequest)
+	post("course/state", "missing-state", fmt.Sprintf(`{"revision":%d}`, merged.Revision), http.StatusBadRequest)
+	stateInput := fmt.Sprintf(`{"revision":%d,"inactive":true}`, merged.Revision)
+	inactive := homepageDecode[c.Object](t, post("course/state", "disable", stateInput, http.StatusOK))
+	if !inactive.Inactive || inactive.Revision != merged.Revision+1 {
+		t.Fatalf("unexpected lifecycle result: %+v", inactive)
+	}
+	post("course/state", "disable", stateInput, http.StatusOK)
+
+	repo := s.Repo.(*postgres.Repository)
+	for _, check := range []struct{ target, action, code string }{
+		{"course-dup", "catalog.merged.v1", "catalog.merge"},
+		{"course", "catalog.state_changed.v1", "catalog.state_change"},
+	} {
+		batch, err := repo.ReadAudit(ctx, auditquery.Request{
+			Scopes: []auditquery.Scope{{School: "school", Group: "*", Module: "catalog"}},
+			Actor:  admin.Subject, Target: check.target, Action: check.action, Limit: 10, Until: time.Now().Add(time.Second),
+		})
+		if err != nil || len(batch.Records) != 1 || batch.Records[0].Reason != check.code || batch.Records[0].Result != "success" || batch.Records[0].CreatedAt.IsZero() {
+			t.Fatalf("expected one automatic audit for %s: %+v %v", check.action, batch, err)
+		}
+	}
+}
 
 func TestImportPreviewRollsBackAndRejectsChangedConfirmation(t *testing.T) {
 	s, p, in := fixture(t)
@@ -68,7 +128,7 @@ func TestMergeKeepsOldLinksOfferingsAndEnrollmentsAndSupportsDeactivation(t *tes
 	if _, err := s.Import(ctx, p, "seed", in); err != nil {
 		t.Fatal(err)
 	}
-	req := c.MergeInput{TargetID: "course-copy", SourceRevision: 1, TargetRevision: 1, Reason: "Confirmed duplicate"}
+	req := c.MergeInput{TargetID: "course-copy", SourceRevision: 1, TargetRevision: 1}
 	plan, err := s.PreviewMerge(ctx, p, "course", req)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +164,7 @@ func TestMergeKeepsOldLinksOfferingsAndEnrollmentsAndSupportsDeactivation(t *tes
 	if err != nil || len(enrollments) != 1 || enrollments[0].CourseID != "course-copy" {
 		t.Fatal(enrollments, err)
 	}
-	state, err := s.SetState(ctx, p, "course-copy", "disable", c.ObjectState{Revision: merged.Revision, Inactive: true, Reason: "No longer offered"})
+	state, err := s.SetState(ctx, p, "course-copy", "disable", c.ObjectState{Revision: merged.Revision, Inactive: true})
 	if err != nil || !state.Inactive {
 		t.Fatal(state, err)
 	}
@@ -133,7 +193,7 @@ func TestMergeRejectsFullAliasListWithoutDroppingSourceName(t *testing.T) {
 	if _, err := s.Import(ctx, p, "seed", in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PreviewMerge(ctx, p, "course", c.MergeInput{TargetID: "target", SourceRevision: 1, TargetRevision: 1, Reason: "Checked duplicate"}); !errors.Is(err, c.ErrInput) {
+	if _, err := s.PreviewMerge(ctx, p, "course", c.MergeInput{TargetID: "target", SourceRevision: 1, TargetRevision: 1}); !errors.Is(err, c.ErrInput) {
 		t.Fatal("merge would silently drop the source name", err)
 	}
 	original, err := s.Get(ctx, "course")
@@ -156,8 +216,8 @@ func TestMaintenanceWriteUnifiedAuthAliasGuardAndOpenAPISchema(t *testing.T) {
 	anon := c.Principal{}
 	student := c.Principal{Subject: "issuer:student", Schools: []string{"school"}}
 	wrongSchool := c.Principal{Subject: "issuer:other-admin", CanMaintain: true, Schools: []string{"other-school"}}
-	mergeReq := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, Reason: "Duplicate", PreviewToken: "tok"}
-	stateReq := c.ObjectState{Revision: 1, Inactive: true, Reason: "Hide"}
+	mergeReq := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, PreviewToken: "tok"}
+	stateReq := c.ObjectState{Revision: 1, Inactive: true}
 
 	// Upfront authorization without object ID enumeration.
 	for _, tc := range []struct {
@@ -193,11 +253,11 @@ func TestMaintenanceWriteUnifiedAuthAliasGuardAndOpenAPISchema(t *testing.T) {
 	}
 
 	// Merge course-dup -> course, verify idempotent replay, then verify ALL maintenance writes reject the merged alias with 409 Conflict.
-	plan, err := s.PreviewMerge(ctx, p, "course-dup", c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, Reason: "Confirmed duplicate"})
+	plan, err := s.PreviewMerge(ctx, p, "course-dup", c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	execMerge := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, Reason: "Confirmed duplicate", PreviewToken: plan.PreviewToken}
+	execMerge := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, PreviewToken: plan.PreviewToken}
 	merged, err := s.Merge(ctx, p, "course-dup", "merge-dup", execMerge)
 	if err != nil {
 		t.Fatal(err)
@@ -209,13 +269,13 @@ func TestMaintenanceWriteUnifiedAuthAliasGuardAndOpenAPISchema(t *testing.T) {
 	if _, err := s.Correct(ctx, p, "course-dup", "edit-alias", c.Correction{Revision: 2, Name: &name}); !errors.Is(err, c.ErrConflict) {
 		t.Fatalf("Correct on merged alias must fail with ErrConflict, got: %v", err)
 	}
-	if _, err := s.PreviewMerge(ctx, p, "course-dup", c.MergeInput{TargetID: "course", SourceRevision: 2, TargetRevision: merged.Revision, Reason: "Again"}); !errors.Is(err, c.ErrConflict) {
+	if _, err := s.PreviewMerge(ctx, p, "course-dup", c.MergeInput{TargetID: "course", SourceRevision: 2, TargetRevision: merged.Revision}); !errors.Is(err, c.ErrConflict) {
 		t.Fatalf("PreviewMerge on merged alias must fail with ErrConflict, got: %v", err)
 	}
 	if _, err := s.Merge(ctx, p, "course-dup", "merge-dup-new-key", execMerge); !errors.Is(err, c.ErrConflict) {
 		t.Fatalf("Merge with new key on merged alias must fail with ErrConflict, got: %v", err)
 	}
-	if _, err := s.SetState(ctx, p, "course-dup", "state-alias", c.ObjectState{Revision: 2, Inactive: true, Reason: "Hide alias"}); !errors.Is(err, c.ErrConflict) {
+	if _, err := s.SetState(ctx, p, "course-dup", "state-alias", c.ObjectState{Revision: 2, Inactive: true}); !errors.Is(err, c.ErrConflict) {
 		t.Fatalf("SetState on merged alias must fail with ErrConflict, got: %v", err)
 	}
 
@@ -292,12 +352,12 @@ func TestImportPreviewSingleTransactionManualFieldAndSameRevisionConflict(t *tes
 	if _, err := s.Correct(ctx, p, "course", "manual-title", c.Correction{Revision: 1, Name: &manualTitle}); err != nil {
 		t.Fatal(err)
 	}
-	// Deactivate then restore teacher2 so Manual retains inactive_reason / inactive=false.
-	hidden, err := s.SetState(ctx, p, "teacher2", "hide-t2", c.ObjectState{Revision: 1, Inactive: true, Reason: "temp check"})
+	// Deactivate then restore teacher2 so the manual inactive=false setting is retained.
+	hidden, err := s.SetState(ctx, p, "teacher2", "hide-t2", c.ObjectState{Revision: 1, Inactive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(ctx, p, "teacher2", "restore-t2", c.ObjectState{Revision: hidden.Revision, Inactive: false, Reason: "restored"}); err != nil {
+	if _, err := s.SetState(ctx, p, "teacher2", "restore-t2", c.ObjectState{Revision: hidden.Revision, Inactive: false}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -403,8 +463,8 @@ func TestMaintenancePreAuthAndRejectMergedSourceCorrection(t *testing.T) {
 	anon := c.Principal{}
 	name := "Probe"
 	corr := c.Correction{Revision: 1, Name: &name}
-	mergeIn := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, Reason: "probe", PreviewToken: "tok"}
-	stateIn := c.ObjectState{Revision: 1, Inactive: true, Reason: "probe"}
+	mergeIn := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, PreviewToken: "tok"}
+	stateIn := c.ObjectState{Revision: 1, Inactive: true}
 	tt := timetable()
 
 	for _, targetID := range []string{"class1", "nonexistent-secret-id"} {
@@ -438,7 +498,7 @@ func TestMaintenancePreAuthAndRejectMergedSourceCorrection(t *testing.T) {
 	}
 
 	// A-08(1): Correct on a merged source alias must be rejected with 409 ErrConflict and not mutate DB.
-	mReq := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1, Reason: "duplicate"}
+	mReq := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 1}
 	plan, err := s.PreviewMerge(ctx, admin, "course-old", mReq)
 	if err != nil {
 		t.Fatal(err)

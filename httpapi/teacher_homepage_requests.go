@@ -142,7 +142,6 @@ func (h Handler) resolveTeacherHomepageRequest(w http.ResponseWriter, r *http.Re
 		Action                   string          `json:"action"`
 		ExpectedRevision         *int64          `json:"expected_revision"`
 		ExpectedHomepageRevision json.RawMessage `json:"expected_homepage_revision"`
-		Note                     string          `json:"note"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		respond(w, nil, err)
@@ -152,7 +151,7 @@ func (h Handler) resolveTeacherHomepageRequest(w http.ResponseWriter, r *http.Re
 		respond(w, nil, catalog.ErrInput)
 		return
 	}
-	in := catalog.TeacherHomepageRequestDecisionInput{Action: body.Action, ExpectedRevision: body.ExpectedRevision, Note: body.Note}
+	in := catalog.TeacherHomepageRequestDecisionInput{Action: body.Action, ExpectedRevision: body.ExpectedRevision}
 	if len(body.ExpectedHomepageRevision) != 0 {
 		if json.Unmarshal(body.ExpectedHomepageRevision, &in.ExpectedHomepageRevision) != nil || in.ExpectedHomepageRevision == nil {
 			respond(w, nil, catalog.ErrInput)

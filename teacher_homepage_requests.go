@@ -44,7 +44,6 @@ type TeacherHomepageRequestDecisionInput struct {
 	Action                   string `json:"action"`
 	ExpectedRevision         *int64 `json:"expected_revision"`
 	ExpectedHomepageRevision *int64 `json:"expected_homepage_revision,omitempty"`
-	Note                     string `json:"note"`
 }
 
 type TeacherHomepageRequestQuery struct {
@@ -311,24 +310,23 @@ func saveTeacherHomepageRequestReplay(t Transaction, port TeacherHomepageRequest
 	return port.LinkTeacherHomepageRequestReplay(id, key)
 }
 
-func normalizeTeacherHomepageRequestDecision(in TeacherHomepageRequestDecisionInput) (TeacherHomepageRequestDecisionInput, error) {
-	in.Note = strings.TrimSpace(in.Note)
-	if in.ExpectedRevision == nil || *in.ExpectedRevision < 1 || in.Note == "" || !validText(in.Note, 2000) {
-		return in, ErrInput
+func validateTeacherHomepageRequestDecision(in TeacherHomepageRequestDecisionInput) error {
+	if in.ExpectedRevision == nil || *in.ExpectedRevision < 1 {
+		return ErrInput
 	}
 	switch in.Action {
 	case "approve":
 		if in.ExpectedHomepageRevision == nil || *in.ExpectedHomepageRevision < 0 {
-			return in, ErrInput
+			return ErrInput
 		}
 	case "reject":
 		if in.ExpectedHomepageRevision != nil {
-			return in, ErrInput
+			return ErrInput
 		}
 	default:
-		return in, ErrInput
+		return ErrInput
 	}
-	return in, nil
+	return nil
 }
 
 func (s *Service) ResolveTeacherHomepageRequest(ctx context.Context, p Principal, school, id, key string, in TeacherHomepageRequestDecisionInput) (TeacherHomepageRequest, error) {
@@ -339,8 +337,7 @@ func (s *Service) ResolveTeacherHomepageRequest(ctx context.Context, p Principal
 	if !ValidID(id) || !ValidKey(key) {
 		return out, ErrInput
 	}
-	in, err := normalizeTeacherHomepageRequestDecision(in)
-	if err != nil {
+	if err := validateTeacherHomepageRequestDecision(in); err != nil {
 		return out, err
 	}
 	replayKey := "teacher-homepage-request-resolve:" + digest([]string{p.Subject, school, key})
@@ -350,7 +347,7 @@ func (s *Service) ResolveTeacherHomepageRequest(ctx context.Context, p Principal
 			return out, err
 		}
 	}
-	err = s.Repo.Transaction(teacherMaintenanceContext(ctx), func(t Transaction) error {
+	err := s.Repo.Transaction(teacherMaintenanceContext(ctx), func(t Transaction) error {
 		if err := t.Lock(school); err != nil {
 			return err
 		}
@@ -388,7 +385,7 @@ func (s *Service) ResolveTeacherHomepageRequest(ctx context.Context, p Principal
 			out.Status = "approved"
 		}
 		out.Revision++
-		out.ResolvedAt, out.ResolutionNote = &now, in.Note
+		out.ResolvedAt = &now
 		if err = port.ResolveTeacherHomepageRequest(out); err != nil {
 			return err
 		}
