@@ -10,6 +10,7 @@ import (
 	"github.com/StuHelper/stuhelper-catalog/postgres"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -353,6 +354,78 @@ func TestTeacherRefreshPersistsFailureDiagnosticForMaintenance(t *testing.T) {
 	public, err := json.Marshal(replayed)
 	if err != nil || strings.Contains(string(public), "failure_diagnostic") || strings.Contains(string(public), diagnostic.Code) {
 		t.Fatal("maintenance diagnostic escaped the public contract", err)
+	}
+}
+
+func TestTeacherRefreshPersistsTimeoutProgressThroughArchive(t *testing.T) {
+	s, p, _ := refreshFixture(t)
+	ctx := context.Background()
+	run, err := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "timeout-progress")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimTeacherRefresh(ctx, p, "school"); err != nil {
+		t.Fatal(err)
+	}
+	const receipt = `{"code":"timeout","stage":"detail","url_category":"unknown","progress":{"stage":"detail","sites_completed":7,"requests":235,"last_request":{"url_category":"column","elapsed_ms":31000,"in_flight":true}}}`
+	complete := func(body string) error {
+		t.Helper()
+		var diagnostic c.TeacherRefreshDiagnostic
+		if err := json.Unmarshal([]byte(body), &diagnostic); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.CompleteTeacherRefresh(ctx, p, run.ID, c.TeacherRefreshCompletion{
+			FailureReason: "timeout", FailureDiagnostic: &diagnostic,
+		})
+		return err
+	}
+	for _, change := range []struct{ before, after string }{
+		{`"url_category":"column"`, `"url_category":"https://example.test/fixture-private"`},
+		{`"elapsed_ms":31000`, `"elapsed_ms":-1`},
+		{`"sites_completed":7`, `"sites_completed":20001`},
+		{`"requests":235`, `"requests":0`},
+	} {
+		if err := complete(strings.Replace(receipt, change.before, change.after, 1)); !errors.Is(err, c.ErrInput) {
+			t.Fatal("invalid progress accepted", change.after, err)
+		}
+	}
+	if err := complete(receipt); err != nil {
+		t.Fatal(err)
+	}
+	compare := func(actual []byte) {
+		t.Helper()
+		var want, got map[string]any
+		if err := json.Unmarshal([]byte(receipt), &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(actual, &got); err != nil || !reflect.DeepEqual(want, got) {
+			t.Fatal(string(actual), err)
+		}
+	}
+	repo := s.Repo.(*postgres.Repository)
+	var raw []byte
+	if err := repo.DB.QueryRowContext(ctx, `SELECT data->'failure_diagnostic' FROM catalog.teacher_refresh_runs WHERE id=$1`, run.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	compare(raw)
+	if _, err := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "newer-progress"); err != nil {
+		t.Fatal(err)
+	}
+	if pruned, err := repo.PruneTeacherRefreshRuns(ctx, time.Now().Add(time.Minute), 10); err != nil || pruned != 1 {
+		t.Fatal(pruned, err)
+	}
+	replay, err := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "timeout-progress")
+	if err != nil || replay.Status != "timed_out" || replay.Requests != nil || replay.FailureDiagnostic == nil {
+		t.Fatal(replay, err)
+	}
+	raw, err = json.Marshal(replay.FailureDiagnostic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compare(raw)
+	raw, err = json.Marshal(replay)
+	if err != nil || strings.Contains(string(raw), "sites_completed") || strings.Contains(string(raw), "failure_diagnostic") {
+		t.Fatal("maintenance progress escaped the public contract", err)
 	}
 }
 
