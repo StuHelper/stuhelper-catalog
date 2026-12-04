@@ -478,6 +478,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 读取本校已发布计划。未设置的计划已暂停。 */
+        get: operations["getTeacherRefreshSchedule"];
+        /** @description 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。 */
+        put: operations["setTeacherRefreshSchedule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/unmatched": {
         parameters: {
             query?: never;
@@ -1196,6 +1214,29 @@ export interface components {
             both: number;
             /** Format: int64 */
             eligible: number;
+        };
+        TeacherRefreshSchedulePolicy: {
+            enabled: boolean;
+            /** @description 每月所选日期的上限为 28，确保每个月都有对应日期。每月最多入队一次。 */
+            days: number[];
+            /** @description 北京时间当天自 00:00 起的分钟数。 */
+            start_minute: number;
+            /** @description 窗口持续分钟数，结束时间不得跨过本日午夜。 */
+            window_minutes: number;
+        };
+        TeacherRefreshScheduleInput: {
+            /** Format: int64 */
+            expected_revision: number;
+            policy: components["schemas"]["TeacherRefreshSchedulePolicy"];
+        };
+        TeacherRefreshSchedule: {
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            time_zone: "Asia/Shanghai";
+            /** Format: date-time */
+            updated_at: string | null;
+            policy: components["schemas"]["TeacherRefreshSchedulePolicy"];
         };
         TeacherRefreshInput: {
             /** @enum {string} */
@@ -4498,6 +4539,155 @@ export interface operations {
                 };
             };
             /** @description Required dependency unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTeacherRefreshSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                school_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current schedule policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeacherRefreshSchedule"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule management or school scope required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description School not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    setTeacherRefreshSchedule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                school_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeacherRefreshScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description Current schedule policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeacherRefreshSchedule"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule management or school scope required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description School not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule revision or idempotency key conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

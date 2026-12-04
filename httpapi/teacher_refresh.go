@@ -22,6 +22,7 @@ func (h Handler) filterOptions(w http.ResponseWriter, r *http.Request) {
 }
 func (h Handler) teacherRefreshRoutes(m *http.ServeMux) {
 	const root = "/api/v1/catalog/admin/schools/{school_id}/teacher-sites"
+	h.teacherRefreshScheduleRoutes(m, root+"/refresh-schedule")
 	m.HandleFunc("GET "+root+"/refresh", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
 		if !ok {

@@ -16,22 +16,23 @@ import (
 )
 
 type Service struct {
-	DirectoryMetrics         DirectoryMetricProvider
-	DirectoryConfig          DirectoryConfig
-	RecentResources          RecentResourceCounts
-	OwnSummaryAccess         OwnSummaryAccess
-	SchoolDataAccess         SchoolDataAccess
-	EnrollmentSource         EnrollmentSource
-	TeacherHomepageOwnership TeacherHomepageOwnership
-	TeacherSiteHosts         map[string][]string
-	ActivityLogger           *slog.Logger
-	OwnLogger                *slog.Logger
-	DirectoryLogger          *slog.Logger
-	AsyncMaintenanceRebuild  bool
-	viewStats                viewCounters
-	ReadAccess               ContentAccess
-	Repo                     Repository
-	Clock                    func() time.Time
+	DirectoryMetrics              DirectoryMetricProvider
+	DirectoryConfig               DirectoryConfig
+	RecentResources               RecentResourceCounts
+	OwnSummaryAccess              OwnSummaryAccess
+	SchoolDataAccess              SchoolDataAccess
+	EnrollmentSource              EnrollmentSource
+	TeacherHomepageOwnership      TeacherHomepageOwnership
+	TeacherSiteHosts              map[string][]string
+	TeacherRefreshScheduleSchools []string
+	ActivityLogger                *slog.Logger
+	OwnLogger                     *slog.Logger
+	DirectoryLogger               *slog.Logger
+	AsyncMaintenanceRebuild       bool
+	viewStats                     viewCounters
+	ReadAccess                    ContentAccess
+	Repo                          Repository
+	Clock                         func() time.Time
 }
 
 func (s *Service) now() time.Time {

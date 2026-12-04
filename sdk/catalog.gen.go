@@ -948,6 +948,21 @@ func (e TeacherRefreshRunTrigger) Valid() bool {
 	}
 }
 
+// Defines values for TeacherRefreshScheduleTimeZone.
+const (
+	AsiaShanghai TeacherRefreshScheduleTimeZone = "Asia/Shanghai"
+)
+
+// Valid indicates whether the value is a known member of the TeacherRefreshScheduleTimeZone enum.
+func (e TeacherRefreshScheduleTimeZone) Valid() bool {
+	switch e {
+	case AsiaShanghai:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for UnmatchedTeacherSiteReason.
 const (
 	UnmatchedTeacherSiteReasonAmbiguousCatalog   UnmatchedTeacherSiteReason = "ambiguous_catalog"
@@ -2520,6 +2535,36 @@ type TeacherRefreshRunStatus string
 // TeacherRefreshRunTrigger defines model for TeacherRefreshRun.Trigger.
 type TeacherRefreshRunTrigger string
 
+// TeacherRefreshSchedule defines model for TeacherRefreshSchedule.
+type TeacherRefreshSchedule struct {
+	Policy    TeacherRefreshSchedulePolicy   `json:"policy"`
+	Revision  int64                          `json:"revision"`
+	TimeZone  TeacherRefreshScheduleTimeZone `json:"time_zone"`
+	UpdatedAt *time.Time                     `json:"updated_at"`
+}
+
+// TeacherRefreshScheduleTimeZone defines model for TeacherRefreshSchedule.TimeZone.
+type TeacherRefreshScheduleTimeZone string
+
+// TeacherRefreshScheduleInput defines model for TeacherRefreshScheduleInput.
+type TeacherRefreshScheduleInput struct {
+	ExpectedRevision int64                        `json:"expected_revision"`
+	Policy           TeacherRefreshSchedulePolicy `json:"policy"`
+}
+
+// TeacherRefreshSchedulePolicy defines model for TeacherRefreshSchedulePolicy.
+type TeacherRefreshSchedulePolicy struct {
+	// Days 每月所选日期的上限为 28，确保每个月都有对应日期。每月最多入队一次。
+	Days    []int `json:"days"`
+	Enabled bool  `json:"enabled"`
+
+	// StartMinute 北京时间当天自 00:00 起的分钟数。
+	StartMinute int `json:"start_minute"`
+
+	// WindowMinutes 窗口持续分钟数，结束时间不得跨过本日午夜。
+	WindowMinutes int `json:"window_minutes"`
+}
+
 // TeacherRefreshStatus defines model for TeacherRefreshStatus.
 type TeacherRefreshStatus struct {
 	Counts TeacherMarkCounts          `json:"counts"`
@@ -2610,6 +2655,11 @@ type SetTeacherHomepageAllowlistParams struct {
 
 // StartTeacherRefreshParams defines parameters for StartTeacherRefresh.
 type StartTeacherRefreshParams struct {
+	IdempotencyKey string `json:"Idempotency-Key"`
+}
+
+// SetTeacherRefreshScheduleParams defines parameters for SetTeacherRefreshSchedule.
+type SetTeacherRefreshScheduleParams struct {
 	IdempotencyKey string `json:"Idempotency-Key"`
 }
 
@@ -2894,6 +2944,9 @@ type SetTeacherHomepageAllowlistJSONRequestBody = TeacherHomepageAllowlistInput
 
 // StartTeacherRefreshJSONRequestBody defines body for StartTeacherRefresh for application/json ContentType.
 type StartTeacherRefreshJSONRequestBody = TeacherRefreshInput
+
+// SetTeacherRefreshScheduleJSONRequestBody defines body for SetTeacherRefreshSchedule for application/json ContentType.
+type SetTeacherRefreshScheduleJSONRequestBody = TeacherRefreshScheduleInput
 
 // ResolveTeacherHomepageRequestJSONRequestBody defines body for ResolveTeacherHomepageRequest for application/json ContentType.
 type ResolveTeacherHomepageRequestJSONRequestBody = TeacherHomepageRequestDecisionInput
@@ -3217,6 +3270,23 @@ type ClientInterface interface {
 	//
 	// Requires catalog.teacher-sites.refresh and current school management scope. Audited durable enqueue. Only one queued/running refresh globally; a competing request returns 409. Replay with the same actor, school, key and mode returns the original run; a different mode conflicts. Use the returned deadline_at as the expiry of the specific run, including queue time. The monthly scheduler only enqueues incremental work. A timeout preserves the published snapshot.
 	StartTeacherRefresh(ctx context.Context, schoolId string, params *StartTeacherRefreshParams, body StartTeacherRefreshJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetTeacherRefreshSchedule performs a GET /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `GetTeacherRefreshSchedule` operationId) request.
+	//
+	// 读取本校已发布计划。未设置的计划已暂停。.
+	GetTeacherRefreshSchedule(ctx context.Context, schoolId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetTeacherRefreshScheduleWithBody performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+	SetTeacherRefreshScheduleWithBody(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetTeacherRefreshSchedule performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request.
+	// Takes a body of the `application/json` content type.
+	//
+	// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+	SetTeacherRefreshSchedule(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, body SetTeacherRefreshScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListTeacherHomepageRequests performs a GET /api/v1/catalog/admin/schools/{school_id}/teacher-sites/requests (the `ListTeacherHomepageRequests` operationId) request.
 	//
@@ -3742,6 +3812,53 @@ func (c *Client) StartTeacherRefreshWithBody(ctx context.Context, schoolId strin
 // Requires catalog.teacher-sites.refresh and current school management scope. Audited durable enqueue. Only one queued/running refresh globally; a competing request returns 409. Replay with the same actor, school, key and mode returns the original run; a different mode conflicts. Use the returned deadline_at as the expiry of the specific run, including queue time. The monthly scheduler only enqueues incremental work. A timeout preserves the published snapshot.
 func (c *Client) StartTeacherRefresh(ctx context.Context, schoolId string, params *StartTeacherRefreshParams, body StartTeacherRefreshJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewStartTeacherRefreshRequest(c.Server, schoolId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetTeacherRefreshSchedule performs a GET /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `GetTeacherRefreshSchedule` operationId) request.
+//
+// 读取本校已发布计划。未设置的计划已暂停。.
+func (c *Client) GetTeacherRefreshSchedule(ctx context.Context, schoolId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetTeacherRefreshScheduleRequest(c.Server, schoolId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetTeacherRefreshScheduleWithBody performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request,
+// with any type of body and a specified content type.
+//
+// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+func (c *Client) SetTeacherRefreshScheduleWithBody(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetTeacherRefreshScheduleRequestWithBody(c.Server, schoolId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetTeacherRefreshSchedule performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request.
+// Takes a body of the `application/json` content type.
+//
+// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+func (c *Client) SetTeacherRefreshSchedule(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, body SetTeacherRefreshScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetTeacherRefreshScheduleRequest(c.Server, schoolId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5302,6 +5419,100 @@ func NewStartTeacherRefreshRequestWithBody(server string, schoolId string, param
 	}
 
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+	}
+
+	return req, nil
+}
+
+// NewGetTeacherRefreshScheduleRequest constructs an http.Request for the GetTeacherRefreshSchedule method
+func NewGetTeacherRefreshScheduleRequest(server string, schoolId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "school_id", schoolId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/catalog/admin/schools/%s/teacher-sites/refresh-schedule", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetTeacherRefreshScheduleRequest calls the generic SetTeacherRefreshSchedule builder with application/json body
+func NewSetTeacherRefreshScheduleRequest(server string, schoolId string, params *SetTeacherRefreshScheduleParams, body SetTeacherRefreshScheduleJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetTeacherRefreshScheduleRequestWithBody(server, schoolId, params, "application/json", bodyReader)
+}
+
+// NewSetTeacherRefreshScheduleRequestWithBody constructs an http.Request for the SetTeacherRefreshSchedule method, with any body, and a specified content type
+func NewSetTeacherRefreshScheduleRequestWithBody(server string, schoolId string, params *SetTeacherRefreshScheduleParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "school_id", schoolId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/catalog/admin/schools/%s/teacher-sites/refresh-schedule", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -8292,6 +8503,27 @@ type ClientWithResponsesInterface interface {
 	// Requires catalog.teacher-sites.refresh and current school management scope. Audited durable enqueue. Only one queued/running refresh globally; a competing request returns 409. Replay with the same actor, school, key and mode returns the original run; a different mode conflicts. Use the returned deadline_at as the expiry of the specific run, including queue time. The monthly scheduler only enqueues incremental work. A timeout preserves the published snapshot.
 	StartTeacherRefreshWithResponse(ctx context.Context, schoolId string, params *StartTeacherRefreshParams, body StartTeacherRefreshJSONRequestBody, reqEditors ...RequestEditorFn) (*StartTeacherRefreshResponse, error)
 
+	// GetTeacherRefreshScheduleWithResponse performs a GET /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `GetTeacherRefreshSchedule` operationId) request.
+	//
+	// 读取本校已发布计划。未设置的计划已暂停。.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	GetTeacherRefreshScheduleWithResponse(ctx context.Context, schoolId string, reqEditors ...RequestEditorFn) (*GetTeacherRefreshScheduleResponse, error)
+
+	// SetTeacherRefreshScheduleWithBodyWithResponse performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request,
+	// with any type of body and a specified content type.
+	//
+	// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	SetTeacherRefreshScheduleWithBodyWithResponse(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetTeacherRefreshScheduleResponse, error)
+
+	// SetTeacherRefreshScheduleWithResponse performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request.
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+	SetTeacherRefreshScheduleWithResponse(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, body SetTeacherRefreshScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*SetTeacherRefreshScheduleResponse, error)
+
 	// ListTeacherHomepageRequestsWithResponse performs a GET /api/v1/catalog/admin/schools/{school_id}/teacher-sites/requests (the `ListTeacherHomepageRequests` operationId) request.
 	//
 	// 要求 catalog.maintain 和当前学校管理范围。按学校、状态和可选教师筛选，使用稳定顺序和游标分页。禁止缓存。
@@ -9720,6 +9952,165 @@ func (r StartTeacherRefreshResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r StartTeacherRefreshResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetTeacherRefreshScheduleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *TeacherRefreshSchedule
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetTeacherRefreshScheduleResponse) GetJSON200() *TeacherRefreshSchedule {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r GetTeacherRefreshScheduleResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r GetTeacherRefreshScheduleResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r GetTeacherRefreshScheduleResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetTeacherRefreshScheduleResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r GetTeacherRefreshScheduleResponse) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetTeacherRefreshScheduleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetTeacherRefreshScheduleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetTeacherRefreshScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetTeacherRefreshScheduleResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetTeacherRefreshScheduleResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *TeacherRefreshSchedule
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetTeacherRefreshScheduleResponse) GetJSON200() *TeacherRefreshSchedule {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetTeacherRefreshScheduleResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r SetTeacherRefreshScheduleResponse) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SetTeacherRefreshScheduleResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetTeacherRefreshScheduleResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SetTeacherRefreshScheduleResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r SetTeacherRefreshScheduleResponse) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r SetTeacherRefreshScheduleResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetTeacherRefreshScheduleResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetTeacherRefreshScheduleResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetTeacherRefreshScheduleResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -13575,6 +13966,45 @@ func (c *ClientWithResponses) StartTeacherRefreshWithResponse(ctx context.Contex
 	return ParseStartTeacherRefreshResponse(rsp)
 }
 
+// GetTeacherRefreshScheduleWithResponse performs a GET /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `GetTeacherRefreshSchedule` operationId) request.
+//
+// 读取本校已发布计划。未设置的计划已暂停。.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) GetTeacherRefreshScheduleWithResponse(ctx context.Context, schoolId string, reqEditors ...RequestEditorFn) (*GetTeacherRefreshScheduleResponse, error) {
+	rsp, err := c.GetTeacherRefreshSchedule(ctx, schoolId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetTeacherRefreshScheduleResponse(rsp)
+}
+
+// SetTeacherRefreshScheduleWithBodyWithResponse performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request,
+// with any type of body and a specified content type.
+//
+// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) SetTeacherRefreshScheduleWithBodyWithResponse(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetTeacherRefreshScheduleResponse, error) {
+	rsp, err := c.SetTeacherRefreshScheduleWithBody(ctx, schoolId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetTeacherRefreshScheduleResponse(rsp)
+}
+
+// SetTeacherRefreshScheduleWithResponse performs a PUT /api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule (the `SetTeacherRefreshSchedule` operationId) request.
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。.
+func (c *ClientWithResponses) SetTeacherRefreshScheduleWithResponse(ctx context.Context, schoolId string, params *SetTeacherRefreshScheduleParams, body SetTeacherRefreshScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*SetTeacherRefreshScheduleResponse, error) {
+	rsp, err := c.SetTeacherRefreshSchedule(ctx, schoolId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetTeacherRefreshScheduleResponse(rsp)
+}
+
 // ListTeacherHomepageRequestsWithResponse performs a GET /api/v1/catalog/admin/schools/{school_id}/teacher-sites/requests (the `ListTeacherHomepageRequests` operationId) request.
 //
 // 要求 catalog.maintain 和当前学校管理范围。按学校、状态和可选教师筛选，使用稳定顺序和游标分页。禁止缓存。
@@ -15107,6 +15537,135 @@ func ParseStartTeacherRefreshResponse(rsp *http.Response) (*StartTeacherRefreshR
 			return nil, err
 		}
 		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetTeacherRefreshScheduleResponse parses an HTTP response from a GetTeacherRefreshScheduleWithResponse call
+func ParseGetTeacherRefreshScheduleResponse(rsp *http.Response) (*GetTeacherRefreshScheduleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetTeacherRefreshScheduleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TeacherRefreshSchedule
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetTeacherRefreshScheduleResponse parses an HTTP response from a SetTeacherRefreshScheduleWithResponse call
+func ParseSetTeacherRefreshScheduleResponse(rsp *http.Response) (*SetTeacherRefreshScheduleResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetTeacherRefreshScheduleResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TeacherRefreshSchedule
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest Error
