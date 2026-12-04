@@ -22,22 +22,23 @@ const (
 var TeacherUnmatchedReasons = []string{"catalog_name_absent", "catalog_unit_missing", "site_unit_missing", "unit_mismatch", "ambiguous_catalog", "ambiguous_site"}
 
 type TeacherRefreshRun struct {
-	ID                     string                  `json:"id"`
-	SchoolID               string                  `json:"school_id"`
-	Mode                   string                  `json:"mode"`
-	Trigger                string                  `json:"trigger"`
-	Status                 string                  `json:"status"`
-	RequestedAt            time.Time               `json:"requested_at"`
-	StartedAt              *time.Time              `json:"started_at"`
-	FinishedAt             *time.Time              `json:"finished_at"`
-	DeadlineAt             time.Time               `json:"deadline_at"`
-	DurationMS             int64                   `json:"duration_ms"`
-	Requests               *int64                  `json:"requests"`
-	SiteCount              *int64                  `json:"site_count"`
-	Counts                 *TeacherDirectoryResult `json:"counts"`
-	FailureReason          string                  `json:"failure_reason"`
-	BodyImageQuotaExceeded bool                    `json:"-"`
-	BodyImageQuotaKnown    bool                    `json:"-"`
+	ID                     string                    `json:"id"`
+	SchoolID               string                    `json:"school_id"`
+	Mode                   string                    `json:"mode"`
+	Trigger                string                    `json:"trigger"`
+	Status                 string                    `json:"status"`
+	RequestedAt            time.Time                 `json:"requested_at"`
+	StartedAt              *time.Time                `json:"started_at"`
+	FinishedAt             *time.Time                `json:"finished_at"`
+	DeadlineAt             time.Time                 `json:"deadline_at"`
+	DurationMS             int64                     `json:"duration_ms"`
+	Requests               *int64                    `json:"requests"`
+	SiteCount              *int64                    `json:"site_count"`
+	Counts                 *TeacherDirectoryResult   `json:"counts"`
+	FailureReason          string                    `json:"failure_reason"`
+	FailureDiagnostic      *TeacherRefreshDiagnostic `json:"-"`
+	BodyImageQuotaExceeded bool                      `json:"-"`
+	BodyImageQuotaKnown    bool                      `json:"-"`
 }
 
 type TeacherRefreshStatus struct {
@@ -364,6 +365,7 @@ type TeacherRefreshCompletion struct {
 	Requests               *int64
 	SiteCount              *int64
 	FailureReason          string
+	FailureDiagnostic      *TeacherRefreshDiagnostic
 	BodyImageQuotaExceeded bool
 	BodyImageQuotaKnown    bool
 }
@@ -412,6 +414,13 @@ func (s *Service) CompleteTeacherRefresh(ctx context.Context, p Principal, id st
 	}
 	if !slices.Contains([]string{"", "crawl_failed", "request_failed", "invalid_snapshot", "import_conflict", "dependency_unavailable", "worker_interrupted", "timeout"}, in.FailureReason) || in.Requests != nil && (*in.Requests < 0 || *in.Requests > TeacherRefreshMaxRequests) || in.SiteCount != nil && (*in.SiteCount < 0 || *in.SiteCount > 20000) {
 		return out, ErrInput
+	}
+	if in.FailureDiagnostic != nil {
+		diagnostic := *in.FailureDiagnostic
+		if in.FailureReason == "" || !diagnostic.Valid() {
+			return out, ErrInput
+		}
+		in.FailureDiagnostic = &diagnostic
 	}
 	if in.FailureReason == "" {
 		if in.Snapshot == nil || in.Requests == nil || in.SiteCount == nil {
@@ -490,6 +499,7 @@ func (s *Service) CompleteTeacherRefresh(ctx context.Context, p Principal, id st
 		out.Requests = in.Requests
 		out.SiteCount = in.SiteCount
 		out.FailureReason = in.FailureReason
+		out.FailureDiagnostic = in.FailureDiagnostic
 		out.Status = "succeeded"
 		result := "success"
 		if in.FailureReason != "" {
