@@ -159,6 +159,8 @@ func (t *transaction) MergeAliases(source, target, school string, at time.Time, 
 
 func (t *transaction) AddressObjectID(school, kind, address string) (string, error) {
 	var id string
-	err := t.tx.QueryRowContext(t.ctx, `SELECT object_id FROM catalog.addresses WHERE school_id=$1 AND kind=$2 AND address=$3`, school, kind, address).Scan(&id)
+	err := t.tx.QueryRowContext(t.ctx, `SELECT object_id FROM catalog.addresses
+ WHERE school_id=$1 AND kind=$2 AND address=$3
+ AND (kind='course' AND base<>'' OR catalog.is_opaque_address(kind,address))`, school, kind, address).Scan(&id)
 	return id, safe(err)
 }

@@ -2,8 +2,6 @@ package catalog
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -75,7 +73,6 @@ type DirectoryPage struct {
 }
 type DirectoryPosition struct {
 	Version        int64   `json:"version,omitempty"`
-	Scope          string  `json:"scope"`
 	ID             string  `json:"id"`
 	Name           string  `json:"name"`
 	Heat           float64 `json:"heat"`
@@ -168,7 +165,7 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 		return out, ErrInput
 	}
 	if q.Kind != "course" && q.Kind != "teacher" || !slices.Contains([]string{"hot", "recommend", "reviews", "name"}, q.Sort) ||
-		q.Limit < 1 || q.Limit > 100 || len(q.After) > 4096 || !validText(q.Query, 200) || q.IncludeInactive || q.IDs != nil ||
+		q.Limit < 1 || q.Limit > 100 || len(q.After) > maxListCursorLength || !validText(q.Query, 200) || q.IncludeInactive || q.IDs != nil ||
 		q.CourseID != "" || q.TermID != "" || q.TermCourseID != "" || q.ClassID != "" {
 		return out, ErrInput
 	}
@@ -205,14 +202,15 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 	if config.Validate() != nil || s.DirectoryMetrics == nil {
 		return out, ErrUnavailable
 	}
-	scope := directoryScope(p, q, config)
-	position := DirectoryPosition{}
-	if q.After != "" {
-		data, err := base64.RawURLEncoding.Strict().DecodeString(q.After)
-		if err != nil || json.Unmarshal(data, &position) != nil || position.Scope != scope || !ValidID(position.ID) ||
-			!validText(position.Name, 256) || position.Heat < 0 || math.IsNaN(position.Heat) || math.IsInf(position.Heat, 0) || position.Reviews < 0 || position.Recommendation < 0 || position.Recommendation > 4 {
-			return out, ErrInput
-		}
+	scope := "catalog.directory.v1:" + directoryScope(p, q, config)
+	cursor, err := openListCursor[DirectoryPosition](ctx, s.Repo, scope, q.After)
+	if err != nil {
+		return out, err
+	}
+	position := cursor.Position
+	if cursor.Page != 0 && (!ValidID(position.ID) || !validText(position.Name, 256) || position.Heat < 0 ||
+		math.IsNaN(position.Heat) || math.IsInf(position.Heat, 0) || position.Reviews < 0 || position.Recommendation < 0 || position.Recommendation > 4) {
+		return out, ErrInput
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -254,13 +252,14 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 	}
 	if len(result.Rows) > q.Limit {
 		result.Rows = result.Rows[:q.Limit]
-		last := result.Rows[len(result.Rows)-1]
-		position = DirectoryPosition{Version: result.Version, Scope: scope, ID: last.Item.Object.ID, Name: last.Item.Object.Name, Heat: last.Item.Heat, Reviews: last.Item.ReviewCount, Recommendation: last.Rank}
-		encoded, err := json.Marshal(position)
-		if err != nil {
-			return DirectoryPage{}, ErrUnavailable
+		if cursor.Page+1 < maxListPages {
+			last := result.Rows[len(result.Rows)-1]
+			position = DirectoryPosition{Version: result.Version, ID: last.Item.Object.ID, Name: last.Item.Object.Name, Heat: last.Item.Heat, Reviews: last.Item.ReviewCount, Recommendation: last.Rank}
+			out.Next, err = sealListCursor(ctx, s.Repo, scope, listCursor[DirectoryPosition]{Position: position, Page: cursor.Page + 1})
+			if err != nil {
+				return DirectoryPage{}, err
+			}
 		}
-		out.Next = base64.RawURLEncoding.EncodeToString(encoded)
 	}
 	for _, row := range result.Rows {
 		out.Items = append(out.Items, row.Item)

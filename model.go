@@ -170,6 +170,7 @@ type Replay struct {
 	Expires bool `json:"expires,omitempty"`
 }
 type Repository interface {
+	ListCursorKey(context.Context) ([]byte, error)
 	Transaction(context.Context, func(Transaction) error) error
 }
 

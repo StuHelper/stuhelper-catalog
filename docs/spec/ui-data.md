@@ -1,7 +1,7 @@
 ---
 type: spec
 status: Accepted
-updated: 2026-11-26
+updated: 2026-12-04
 ---
 
 # 目录与本人课程摘要
@@ -9,6 +9,8 @@ updated: 2026-11-26
 ## 范围与接口
 
 GET /api/v1/catalog/directory 提供课程和教师目录、分页、类别数量、学院分组与课程性质分面。kind 必填，sort 为 hot、recommend、reviews 或 name，limit 为 1 至 100。支持 department_ids、category_ids 多选与 credits_min、credits_max 学分区间筛选。
+
+公开目录的 `/objects` 与 `/directory` 使用绑定账号及筛选条件的服务端游标。每页最多 100 条，第 100 页停止签发续页。客户端原样传回游标，超长、篡改或条件不匹配的游标返回 400。
 
 课程行批量带出对象、当前筛选命中的学院和类别、可见评价数、五维档位、推荐等级及热度。课程可能属于多个开课学院、类别或性质，每个分面内部按课程去重。未知学分课程不匹配学分区间筛选。
 
@@ -80,6 +82,7 @@ GET /api/v1/catalog/me/next-class-day 使用现有本人选课来源和课表，
 | CAT-UI-04 | 缓存随对象与 T2 标记失效，评分实时更新，并发与取消 |
 | CAT-UI-05 | 557205 条目录与同量历史数据的真实 PostgreSQL 基准 |
 | CAT-UI-06 | 浏览每日去重，跨日令牌不同，过期密钥删除不改变日聚合 |
+| GUARD-03 | 公开目录游标防篡改和跨账号、筛选复用，第 100 页没有续页游标。 |
 
 ## 目录筛选选项
 
