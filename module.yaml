@@ -238,6 +238,7 @@ scenario_tests:
   CAT-ACTIVITY-02:
     - activity_window_test.go#TestActivityWindowBeijingCalendar
     - activity_window_test.go#TestDirectoryAllTimeHeatAndMidnightCursor
+    - activity_window_test.go#TestDirectoryBindsHeatAndPaginationToPublishedRankingRevision
     - activity_window_test.go#TestDirectoryPageOmitsWindowDays
   CAT-ACTIVITY-03:
     - postgres/activity_calendar_test.go#TestActivityCalendarMigrationRebinsViewsAndPreservesWritesAcrossRollback
