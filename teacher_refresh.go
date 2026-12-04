@@ -14,6 +14,7 @@ import (
 const (
 	TeacherRefreshTimeout     = 45 * time.Minute
 	teacherFullRefreshTimeout = 8 * time.Hour
+	teacherRefreshMaxSites    = 20_000
 
 	// TeacherRefreshMaxRequests bounds reported requests at four per second.
 	TeacherRefreshMaxRequests = int64(teacherFullRefreshTimeout/time.Second) * 4
@@ -412,13 +413,17 @@ func (s *Service) CompleteTeacherRefresh(ctx context.Context, p Principal, id st
 	if p.Subject == "" || !p.CanImport || !ValidID(id) {
 		return out, ErrForbidden
 	}
-	if !slices.Contains([]string{"", "crawl_failed", "request_failed", "invalid_snapshot", "import_conflict", "dependency_unavailable", "worker_interrupted", "timeout"}, in.FailureReason) || in.Requests != nil && (*in.Requests < 0 || *in.Requests > TeacherRefreshMaxRequests) || in.SiteCount != nil && (*in.SiteCount < 0 || *in.SiteCount > 20000) {
+	if !slices.Contains([]string{"", "crawl_failed", "request_failed", "invalid_snapshot", "import_conflict", "dependency_unavailable", "worker_interrupted", "timeout"}, in.FailureReason) || in.Requests != nil && (*in.Requests < 0 || *in.Requests > TeacherRefreshMaxRequests) || in.SiteCount != nil && (*in.SiteCount < 0 || *in.SiteCount > teacherRefreshMaxSites) {
 		return out, ErrInput
 	}
 	if in.FailureDiagnostic != nil {
 		diagnostic := *in.FailureDiagnostic
 		if in.FailureReason == "" || !diagnostic.Valid() {
 			return out, ErrInput
+		}
+		if diagnostic.Progress != nil {
+			progress := *diagnostic.Progress
+			diagnostic.Progress = &progress
 		}
 		in.FailureDiagnostic = &diagnostic
 	}

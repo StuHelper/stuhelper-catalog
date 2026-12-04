@@ -126,6 +126,7 @@ scenario_tests:
   CAT-REFRESH-03:
     - teacher_refresh_test.go#TestTeacherRefreshAuditAtomicityAndHTTPBoundary
     - teacher_refresh_test.go#TestTeacherRefreshPersistsFailureDiagnosticForMaintenance
+    - teacher_refresh_test.go#TestTeacherRefreshPersistsTimeoutProgressThroughArchive
   CAT-OPTIONS-01:
     - filter_options_test.go#TestFilterOptionsNonzeroCountsAndRevisionInvalidation
     - filter_options_test.go#TestFilterOptionsAliasAndInactiveRelations
