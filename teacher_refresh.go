@@ -40,6 +40,7 @@ type TeacherRefreshRun struct {
 	FailureDiagnostic      *TeacherRefreshDiagnostic `json:"-"`
 	BodyImageQuotaExceeded bool                      `json:"-"`
 	BodyImageQuotaKnown    bool                      `json:"-"`
+	ScheduleRevision       int64                     `json:"-"`
 }
 
 type TeacherRefreshStatus struct {
@@ -198,17 +199,20 @@ func (s *Service) expireTeacherRefresh(t Transaction, port TeacherRefreshTransac
 	if now.Before(active.DeadlineAt) {
 		return active, nil
 	}
+	return nil, s.finishExpiredTeacherRefresh(t, port, active, now)
+}
+
+func (s *Service) finishExpiredTeacherRefresh(t Transaction, port TeacherRefreshTransaction, active *TeacherRefreshRun, now time.Time) error {
 	active.Status = "timed_out"
 	active.FailureReason = "timeout"
 	active.FinishedAt = &now
 	if active.StartedAt != nil {
 		active.DurationMS = max(0, now.Sub(*active.StartedAt).Milliseconds())
 	}
-	if err = port.SaveTeacherRefresh(*active); err != nil {
-		return nil, err
+	if err := port.SaveTeacherRefresh(*active); err != nil {
+		return err
 	}
-	err = s.teacherRefreshAudit(t, Principal{Subject: "urn:stuhelper:maintenance:teacher-refresh"}, active.SchoolID, "finished", active.ID, "failed")
-	return nil, err
+	return s.teacherRefreshAudit(t, Principal{Subject: "urn:stuhelper:maintenance:teacher-refresh"}, active.SchoolID, "finished", active.ID, "failed")
 }
 
 // QueueTeacherRefresh is durable. A single global transaction lock plus the
@@ -218,7 +222,7 @@ func (s *Service) QueueTeacherRefresh(ctx context.Context, p Principal, school, 
 	if err := s.teacherRefreshAccess(ctx, p, school, "triggered", p.CanRefreshTeacherSites); err != nil {
 		return out, err
 	}
-	if !ValidKey(key) || !slices.Contains([]string{"incremental", "full"}, mode) || !slices.Contains([]string{"manual", "scheduled"}, trigger) || trigger == "scheduled" && mode != "incremental" {
+	if !ValidKey(key) || !slices.Contains([]string{"incremental", "full"}, mode) || trigger != "manual" {
 		return out, ErrInput
 	}
 	id := "teacher-refresh-" + digest([]string{p.Subject, school, key})
@@ -299,6 +303,15 @@ func (s *Service) ClaimTeacherRefresh(ctx context.Context, p Principal, school s
 			return nil
 		}
 		now := s.now()
+		if active.Trigger == "scheduled" {
+			claimable, err := s.teacherRefreshScheduleClaimable(t, active, now)
+			if err != nil {
+				return err
+			}
+			if !claimable {
+				return s.finishExpiredTeacherRefresh(t, port, active, now)
+			}
+		}
 		active.Status = "running"
 		active.StartedAt = &now
 		if err = port.SaveTeacherRefresh(*active); err != nil {

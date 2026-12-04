@@ -19,12 +19,13 @@ var (
 
 // Subject is an issuer-qualified account key supplied by verified authentication.
 type Principal struct {
-	Subject                string
-	Schools                []string
-	CanImport              bool
-	CanMaintain            bool
-	CanReadTeacherSites    bool
-	CanRefreshTeacherSites bool
+	Subject                         string
+	Schools                         []string
+	CanImport                       bool
+	CanMaintain                     bool
+	CanReadTeacherSites             bool
+	CanRefreshTeacherSites          bool
+	CanManageTeacherRefreshSchedule bool
 }
 type Object struct {
 	AddressID   string   `json:"address_id,omitempty"`

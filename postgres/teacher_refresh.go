@@ -19,9 +19,11 @@ type storedTeacherRefresh struct {
 	c.TeacherRefreshRun
 	BodyImageQuotaExceeded *bool                       `json:"body_image_quota_exceeded,omitempty"`
 	FailureDiagnostic      *c.TeacherRefreshDiagnostic `json:"failure_diagnostic,omitempty"`
+	ScheduleRevision       int64                       `json:"schedule_revision,omitempty"`
 }
 
 func (v storedTeacherRefresh) run() c.TeacherRefreshRun {
+	v.TeacherRefreshRun.ScheduleRevision = v.ScheduleRevision
 	if v.BodyImageQuotaExceeded != nil {
 		v.TeacherRefreshRun.BodyImageQuotaKnown = true
 		v.TeacherRefreshRun.BodyImageQuotaExceeded = *v.BodyImageQuotaExceeded
@@ -72,7 +74,7 @@ func (t *transaction) SaveTeacherRefresh(v c.TeacherRefreshRun) error {
 	if full {
 		return c.ErrUnavailable
 	}
-	stored := storedTeacherRefresh{TeacherRefreshRun: v, FailureDiagnostic: v.FailureDiagnostic}
+	stored := storedTeacherRefresh{TeacherRefreshRun: v, FailureDiagnostic: v.FailureDiagnostic, ScheduleRevision: v.ScheduleRevision}
 	if v.BodyImageQuotaKnown || v.BodyImageQuotaExceeded {
 		stored.BodyImageQuotaExceeded = &v.BodyImageQuotaExceeded
 	}

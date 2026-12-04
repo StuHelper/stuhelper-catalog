@@ -109,7 +109,7 @@ func TestTeacherRefreshDurableConcurrencyIdempotencyAndTimeout(t *testing.T) {
 	if _, e = s.CompleteTeacherRefresh(ctx, p, next.ID, c.TeacherRefreshCompletion{FailureReason: "worker_interrupted"}); !errors.Is(e, c.ErrConflict) {
 		t.Fatal("late worker published", e)
 	}
-	latest, e := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "scheduled", "monthly")
+	latest, e := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "next-incremental")
 	if e != nil || latest.Status != "queued" {
 		t.Fatal(latest, e)
 	}

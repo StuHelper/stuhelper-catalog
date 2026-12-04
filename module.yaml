@@ -27,12 +27,16 @@ capabilities:
   - catalog.directory
   - catalog.teacher-sites.read
   - catalog.teacher-sites.refresh
+  - catalog.teacher-sites.schedule.manage
   - catalog.teacher-sites.requests
 capability_requires:
   catalog.teacher-sites.read:
     - id: identity
       api: 1
   catalog.teacher-sites.refresh:
+    - id: identity
+      api: 1
+  catalog.teacher-sites.schedule.manage:
     - id: identity
       api: 1
   catalog.teacher-sites.requests:
@@ -116,6 +120,7 @@ scenario_tests:
     - display_policy_test.go#TestSportsProjectViewsAndAdminReads
     - display_policy_test.go#TestProjectedViewAllowsWriterToPublishWhileWaitingForSource
   CAT-REFRESH-01:
+    - teacher_refresh_schedule_test.go#TestTeacherRefreshScheduleUsesTheLiveWindowAndRevision
     - teacher_refresh_test.go#TestTeacherRefreshDurableConcurrencyIdempotencyAndTimeout
     - outbox_delivery_test.go#TestBoundedPruningHostAllowlistAndOperationalMetrics
   CAT-REFRESH-02:
@@ -124,6 +129,7 @@ scenario_tests:
     - teacher_refresh_test.go#TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention
     - teacher_refresh_test.go#TestTeacherRefreshUnmatchedKeywordSearchLiteralAndCursorScope
   CAT-REFRESH-03:
+    - teacher_refresh_schedule_test.go#TestTeacherRefreshScheduleHTTPRequiresPermissionAndAuthorizedSchool
     - teacher_refresh_test.go#TestTeacherRefreshAuditAtomicityAndHTTPBoundary
     - teacher_refresh_test.go#TestTeacherRefreshPersistsFailureDiagnosticForMaintenance
     - teacher_refresh_test.go#TestTeacherRefreshPersistsTimeoutProgressThroughArchive
