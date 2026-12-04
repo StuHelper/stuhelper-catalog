@@ -18,6 +18,7 @@ import (
 type Service struct {
 	DirectoryMetrics              DirectoryMetricProvider
 	DirectoryConfig               DirectoryConfig
+	ResolveDirectoryRanking       func(context.Context) (DirectoryRanking, error)
 	RecentResources               RecentResourceCounts
 	OwnSummaryAccess              OwnSummaryAccess
 	SchoolDataAccess              SchoolDataAccess

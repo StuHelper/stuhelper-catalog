@@ -3,6 +3,7 @@ package catalog_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -111,5 +112,49 @@ func TestDirectoryPageOmitsWindowDays(t *testing.T) {
 	}
 	if _, exists := fields["window_days"]; exists {
 		t.Fatal("all-time directory returned window_days")
+	}
+}
+
+func TestDirectoryBindsHeatAndPaginationToPublishedRankingRevision(t *testing.T) {
+	s, admin, input := fixture(t)
+	input.Objects = append(input.Objects, c.Object{ID: "another", Kind: "course", SchoolID: "school", Name: "Another course"})
+	if _, err := s.Import(t.Context(), admin, "heat-ranking-revision", input); err != nil {
+		t.Fatal(err)
+	}
+	s.DirectoryMetrics = uiMetrics{}
+	principal := c.Principal{Subject: "issuer:student"}
+	if _, err := s.Read(t.Context(), principal, "course"); err != nil {
+		t.Fatal(err)
+	}
+	query := c.DirectoryQuery{Filter: c.Filter{Kind: "course", Limit: 1}}
+	base, err := s.ReadDirectory(t.Context(), principal, query)
+	if err != nil || len(base.Items) != 1 || base.Items[0].Heat != 1 || base.Next == "" {
+		t.Fatalf("deployment ranking: %+v, %v", base, err)
+	}
+	configured := c.DefaultDirectoryConfig()
+	var revision int64
+	var sourceErr error
+	s.ResolveDirectoryRanking = func(context.Context) (c.DirectoryRanking, error) {
+		return c.DirectoryRanking{Config: configured, Revision: revision, Metrics: s.DirectoryMetrics.Metrics}, sourceErr
+	}
+	continued := query
+	continued.After = base.Next
+	if _, err := s.ReadDirectory(t.Context(), principal, continued); err != nil {
+		t.Fatalf("old static cursor with seeded settings: %v", err)
+	}
+	configured.ViewWeight = 3
+	revision = 1
+	updated, err := s.ReadDirectory(t.Context(), principal, query)
+	if err != nil || len(updated.Items) != 1 || updated.Items[0].Heat != 3 || updated.Next == "" {
+		t.Fatalf("published ranking: %+v, %v", updated, err)
+	}
+	configured.ViewWeight = 1
+	revision = 2
+	if _, err := s.ReadDirectory(t.Context(), principal, continued); !errors.Is(err, c.ErrInput) {
+		t.Fatalf("cursor revived after values returned to defaults: %v", err)
+	}
+	sourceErr = c.ErrUnavailable
+	if _, err := s.ReadDirectory(t.Context(), principal, query); !errors.Is(err, c.ErrUnavailable) {
+		t.Fatalf("directory without current ranking: %v", err)
 	}
 }
