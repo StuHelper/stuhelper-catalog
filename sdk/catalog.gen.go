@@ -1444,7 +1444,7 @@ type NextLesson struct {
 
 // NullableObject defines model for NullableObject.
 type NullableObject struct {
-	// AddressId Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。
+	// AddressId 当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。
 	AddressId *string `json:"address_id,omitempty"`
 
 	// Aliases 保留的通用别名字段。学院曾用名继续使用；课程英文名、曾用课程号和曾用名分别使用独立字段。
@@ -1550,7 +1550,7 @@ type NullableTeacherRefreshRunTrigger string
 
 // Object defines model for Object.
 type Object struct {
-	// AddressId Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。
+	// AddressId 当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。
 	AddressId *string `json:"address_id,omitempty"`
 
 	// Aliases 保留的通用别名字段。学院曾用名继续使用；课程英文名、曾用课程号和曾用名分别使用独立字段。
@@ -1756,7 +1756,7 @@ type Recommendation string
 
 // Reference defines model for Reference.
 type Reference struct {
-	// AddressId Catalog 分配的当前公开路径段。课程和教师页面使用此字段。收藏、评价及模块引用继续使用内部 ID。
+	// AddressId 当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。
 	AddressId   *string `json:"address_id,omitempty"`
 	CanonicalId *string `json:"canonical_id,omitempty"`
 	Id          string  `json:"id"`
@@ -2723,8 +2723,10 @@ type ListDirectoryParams struct {
 	// CreditsMax 课程最高学分（含，0 至 100，仅 kind=course）；未知学分课程不匹配学分区间筛选。
 	CreditsMax *float32                 `form:"credits_max,omitempty" json:"credits_max,omitempty"`
 	Sort       *ListDirectoryParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
-	After      *string                  `form:"after,omitempty" json:"after,omitempty"`
-	Limit      *int                     `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// After 延续当前用户、筛选条件和目录投影的服务端游标。单页最多 100 条，最多 100 页。无效游标返回 400。
+	After *string `form:"after,omitempty" json:"after,omitempty"`
+	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // ListDirectoryParamsKind defines parameters for ListDirectory.
@@ -2808,7 +2810,9 @@ type ListObjectsParams struct {
 	TeacherId *string `form:"teacher_id,omitempty" json:"teacher_id,omitempty"`
 
 	// Q Trimmed literal case-insensitive name/alias search. For kind=school, numeric queries match the complete stored id/code exactly, or the last five digits of a ten-digit id/code. Numeric queries do not use substring matching.
-	Q     *string `form:"q,omitempty" json:"q,omitempty"`
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// After 延续当前用户与筛选条件的服务端游标。单页最多 100 条，最多 100 页。无效游标返回 400。
 	After *string `form:"after,omitempty" json:"after,omitempty"`
 	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
 
@@ -3134,7 +3138,7 @@ type ClientInterface interface {
 
 	// ResolveCatalogAddress performs a GET /api/v1/catalog/addresses/{kind}/{address} (the `ResolveCatalogAddress` operationId) request.
 	//
-	// 按当前学校和对象类型解析当前地址、旧地址或旧内部 ID。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
+	// 按当前学校和对象类型解析目录发布的地址。有效的课程号别名仍可解析，旧教师短号和内部标识返回 404。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
 	ResolveCatalogAddress(ctx context.Context, kind ResolveCatalogAddressParamsKind, address string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminListObjects performs a GET /api/v1/catalog/admin/objects (the `AdminListObjects` operationId) request.
@@ -3508,7 +3512,7 @@ type ClientInterface interface {
 
 // ResolveCatalogAddress performs a GET /api/v1/catalog/addresses/{kind}/{address} (the `ResolveCatalogAddress` operationId) request.
 //
-// 按当前学校和对象类型解析当前地址、旧地址或旧内部 ID。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
+// 按当前学校和对象类型解析目录发布的地址。有效的课程号别名仍可解析，旧教师短号和内部标识返回 404。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
 func (c *Client) ResolveCatalogAddress(ctx context.Context, kind ResolveCatalogAddressParamsKind, address string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewResolveCatalogAddressRequest(c.Server, kind, address)
 	if err != nil {
@@ -8182,7 +8186,7 @@ type ClientWithResponsesInterface interface {
 
 	// ResolveCatalogAddressWithResponse performs a GET /api/v1/catalog/addresses/{kind}/{address} (the `ResolveCatalogAddress` operationId) request.
 	//
-	// 按当前学校和对象类型解析当前地址、旧地址或旧内部 ID。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
+	// 按当前学校和对象类型解析目录发布的地址。有效的课程号别名仍可解析，旧教师短号和内部标识返回 404。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
 	//
 	// Returns a wrapper object for the known response body format(s).
 	ResolveCatalogAddressWithResponse(ctx context.Context, kind ResolveCatalogAddressParamsKind, address string, reqEditors ...RequestEditorFn) (*ResolveCatalogAddressResponse, error)
@@ -13369,7 +13373,7 @@ func (r SubmitTeacherHomepageRequestResponse) ContentType() string {
 
 // ResolveCatalogAddressWithResponse performs a GET /api/v1/catalog/addresses/{kind}/{address} (the `ResolveCatalogAddress` operationId) request.
 //
-// 按当前学校和对象类型解析当前地址、旧地址或旧内部 ID。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
+// 按当前学校和对象类型解析目录发布的地址。有效的课程号别名仍可解析，旧教师短号和内部标识返回 404。执行与对象详情相同的内容准入和目录可见性检查。object.address_id 为当前页面地址，object.canonical_id（缺省时为 object.id）用于业务引用。
 //
 // Returns a wrapper object for the known response body format(s).
 func (c *ClientWithResponses) ResolveCatalogAddressWithResponse(ctx context.Context, kind ResolveCatalogAddressParamsKind, address string, reqEditors ...RequestEditorFn) (*ResolveCatalogAddressResponse, error) {

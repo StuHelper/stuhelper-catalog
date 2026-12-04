@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -89,9 +90,33 @@ func (s *Service) ReadList(ctx context.Context, p Principal, f Filter) (Page, er
 	if e := publicFilter(f); e != nil {
 		return Page{}, e
 	}
+	if len(f.After) > 1024 {
+		return Page{}, ErrInput
+	}
 	f.SchoolID = school
 	f.IncludeInactive = false
-	return s.List(ctx, f)
+	f.Query = strings.TrimSpace(f.Query)
+	scopeFilter := f
+	scopeFilter.After, scopeFilter.Limit = "", 0
+	scope := "catalog.objects.v1:" + digest([]any{p.Subject, scopeFilter})
+	cursor, e := openListCursor[string](ctx, s.Repo, scope, f.After)
+	if e != nil {
+		return Page{}, e
+	}
+	f.After = cursor.Position
+	page, e := s.List(ctx, f)
+	if e != nil || page.Next == "" {
+		return page, e
+	}
+	if cursor.Page+1 >= maxListPages {
+		page.Next = ""
+		return page, nil
+	}
+	page.Next, e = sealListCursor(ctx, s.Repo, scope, listCursor[string]{Position: page.Next, Page: cursor.Page + 1})
+	if e != nil {
+		return Page{}, e
+	}
+	return page, nil
 }
 func (s *Service) ReadLookup(ctx context.Context, p Principal, ids []string) (Lookup, error) {
 	school, e := s.readScope(ctx, p, "")

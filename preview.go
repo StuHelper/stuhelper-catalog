@@ -24,10 +24,10 @@ type ImportPreview struct {
 
 var rollbackPreview = errors.New("catalog_preview_rollback")
 
-type previewRepository struct{ repo Repository }
+type previewRepository struct{ Repository }
 
 func (p previewRepository) Transaction(ctx context.Context, run func(Transaction) error) error {
-	err := p.repo.Transaction(ctx, func(t Transaction) error {
+	err := p.Repository.Transaction(ctx, func(t Transaction) error {
 		if err := run(t); err != nil {
 			return err
 		}
