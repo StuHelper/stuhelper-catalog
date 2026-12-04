@@ -201,13 +201,13 @@ func TestTeacherDirectoryKeepsAuthorizedMaintenanceOfHiddenTeachers(t *testing.T
 	if err != nil || len(page.Items) != 4 {
 		t.Fatal("maintenance list", page, err)
 	}
-	changed, err := s.SetState(ctx, p, "teacher4", "hide", c.ObjectState{Revision: hidden.Revision, Inactive: true, Reason: "synthetic cleanup"})
+	changed, err := s.SetState(ctx, p, "teacher4", "hide", c.ObjectState{Revision: hidden.Revision, Inactive: true})
 	if err != nil || !changed.Inactive {
 		t.Fatal("maintenance cannot deactivate hidden record", changed, err)
 	}
 	source, _ := s.AdminRead(ctx, p, "teacher3")
 	target, _ := s.AdminRead(ctx, p, "teacher")
-	in := c.MergeInput{TargetID: target.ID, SourceRevision: source.Revision, TargetRevision: target.Revision, Reason: "synthetic duplicate"}
+	in := c.MergeInput{TargetID: target.ID, SourceRevision: source.Revision, TargetRevision: target.Revision}
 	preview, err := s.PreviewMerge(ctx, p, source.ID, in)
 	if err != nil {
 		t.Fatal("maintenance cannot preview hidden duplicate", err)

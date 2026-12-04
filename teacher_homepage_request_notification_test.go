@@ -19,7 +19,7 @@ func TestTeacherHomepageRequestNotificationUsesOriginalPrivateReceipt(t *testing
 	if _, send, err := service.TeacherHomepageRequestNotification(ctx, pending.ID, pending.Revision); send || err != nil {
 		t.Fatalf("pending request generated a notification: send=%v err=%v", send, err)
 	}
-	const decision = `{"action":"approve","expected_revision":1,"expected_homepage_revision":0,"note":"Synthetic approval"}`
+	const decision = `{"action":"approve","expected_revision":1,"expected_homepage_revision":0}`
 	out := homepageCall(t, handler, http.MethodPut, homepageAdminRequests+"/"+pending.ID+"/decision", homepageAdmin, "approve", decision, http.StatusOK)
 	resolved := homepageDecode[homepageRequestReceipt](t, out)
 	for _, test := range []struct {

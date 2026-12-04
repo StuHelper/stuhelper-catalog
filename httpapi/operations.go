@@ -64,11 +64,19 @@ func (h Handler) operationRoutes(m *http.ServeMux) {
 		if !ok {
 			return
 		}
-		var in c.ObjectState
-		if e := decode(w, r, &in); e != nil {
+		var body struct {
+			Revision int64 `json:"revision"`
+			Inactive *bool `json:"inactive"`
+		}
+		if e := decode(w, r, &body); e != nil {
 			respond(w, nil, e)
 			return
 		}
+		if body.Inactive == nil {
+			respond(w, nil, c.ErrInput)
+			return
+		}
+		in := c.ObjectState{Revision: body.Revision, Inactive: *body.Inactive}
 		v, e := h.Service.SetState(r.Context(), p, r.PathValue("id"), r.Header.Get("Idempotency-Key"), in)
 		respond(w, v, e)
 	})

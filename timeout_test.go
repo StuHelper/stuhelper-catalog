@@ -170,8 +170,8 @@ func TestExternalPortSubTimeoutsHTTPWriteBudgetAndRebuildLockTimeout(t *testing.
 
 		for _, tc := range []struct{ method, path, body string }{
 			{http.MethodPatch, "/api/v1/catalog/objects/course", `{"revision":1,"reason":"fix"}`},
-			{http.MethodPost, "/api/v1/catalog/objects/course/state", `{"revision":1,"inactive":true,"reason":"hide"}`},
-			{http.MethodPost, "/api/v1/catalog/objects/course/merge", `{"target_id":"other","source_revision":1,"target_revision":1,"preview_token":"tok","reason":"merge"}`},
+			{http.MethodPost, "/api/v1/catalog/objects/course/state", `{"revision":1,"inactive":true}`},
+			{http.MethodPost, "/api/v1/catalog/objects/course/merge", `{"target_id":"other","source_revision":1,"target_revision":1,"preview_token":"tok"}`},
 			{http.MethodPost, "/api/v1/catalog/imports", `{}`},
 			{http.MethodPost, "/api/v1/catalog/imports/confirm", `{}`},
 			{http.MethodPost, "/api/v1/catalog/course-identities", `{}`},
@@ -184,7 +184,7 @@ func TestExternalPortSubTimeoutsHTTPWriteBudgetAndRebuildLockTimeout(t *testing.
 		for _, tc := range []struct{ method, path, body string }{
 			{http.MethodGet, "/api/v1/catalog/objects/course", ""},
 			{http.MethodGet, "/api/v1/catalog/directory?kind=course", ""},
-			{http.MethodPost, "/api/v1/catalog/objects/course/merge-preview", `{"target_id":"other","source_revision":1,"target_revision":1,"reason":"merge"}`},
+			{http.MethodPost, "/api/v1/catalog/objects/course/merge-preview", `{"target_id":"other","source_revision":1,"target_revision":1}`},
 			{http.MethodPost, "/api/v1/catalog/imports/preview", `{}`},
 			{http.MethodPut, "/api/v1/catalog/me/recent-courses/course", ""},
 			{http.MethodDelete, "/api/v1/catalog/me/recent-courses", ""},

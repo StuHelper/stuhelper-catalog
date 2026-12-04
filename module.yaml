@@ -305,6 +305,7 @@ scenario_tests:
     - timetable_test.go#TestTimetableTransactionNotificationAndMigration
   CAT-AUDIT-01:
     - audit_query_test.go#TestPublicAuditQuery
+    - operations_test.go#TestLifecycleHTTPWithoutManualReasonAuditsSuccessfulOperations
     - discovery_test.go#TestDiscoveryEventsRollbackMergeDeletionAndCurrent
     - discovery_test.go#TestProjectedDiscoveryUsesThePublishedTeachingRelations
   CAT-DISCOVERY-01:

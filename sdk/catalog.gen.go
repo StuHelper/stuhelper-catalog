@@ -1401,10 +1401,9 @@ type Lookup struct {
 	MissingIds []string `json:"missing_ids"`
 }
 
-// MergeInput defines model for MergeInput.
+// MergeInput 使用来源和目标的当前修订生成合并预览；执行合并时提交对应的预览令牌。服务端自动记录操作审计。
 type MergeInput struct {
 	PreviewToken   *string `json:"preview_token,omitempty"`
-	Reason         string  `json:"reason"`
 	SourceRevision int     `json:"source_revision"`
 	TargetId       string  `json:"target_id"`
 	TargetRevision int     `json:"target_revision"`
@@ -1614,11 +1613,10 @@ type ObjectCourseType string
 // ObjectKind defines model for Object.Kind.
 type ObjectKind string
 
-// ObjectState defines model for ObjectState.
+// ObjectState 使用对象当前修订指定启用或停用状态。服务端自动记录操作审计。
 type ObjectState struct {
-	Inactive bool   `json:"inactive"`
-	Reason   string `json:"reason"`
-	Revision int    `json:"revision"`
+	Inactive bool `json:"inactive"`
+	Revision int  `json:"revision"`
 }
 
 // OwnSchedule defines model for OwnSchedule.
@@ -2257,7 +2255,7 @@ type TeacherHomepageRequest struct {
 	// Message 申请人填写的说明。
 	Message string `json:"message"`
 
-	// ResolutionNote 向本人反馈的处理说明，待处理时省略。
+	// ResolutionNote 旧记录中的处理说明；当前处理结果见 status。
 	ResolutionNote *string `json:"resolution_note,omitempty"`
 
 	// ResolvedAt 处理完成时间，待处理时省略。
@@ -2276,16 +2274,13 @@ type TeacherHomepageRequestKind string
 // TeacherHomepageRequestStatus defines model for TeacherHomepageRequest.Status.
 type TeacherHomepageRequestStatus string
 
-// TeacherHomepageRequestDecisionInput defines model for TeacherHomepageRequestDecisionInput.
+// TeacherHomepageRequestDecisionInput 批准或拒绝教师主页申请。服务端自动记录结果并通知申请人。
 type TeacherHomepageRequestDecisionInput struct {
 	Action TeacherHomepageRequestDecisionInputAction `json:"action"`
 
 	// ExpectedHomepageRevision 批准时必填，使用当前教师主页控制修订。拒绝时省略。
 	ExpectedHomepageRevision *int64 `json:"expected_homepage_revision,omitempty"`
 	ExpectedRevision         int64  `json:"expected_revision"`
-
-	// Note 反馈给申请人的处理结论，去除首尾空白后须有内容。
-	Note string `json:"note"`
 }
 
 // TeacherHomepageRequestDecisionInputAction defines model for TeacherHomepageRequestDecisionInput.Action.

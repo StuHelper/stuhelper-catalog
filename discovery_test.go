@@ -172,7 +172,7 @@ func TestDiscoveryEventsRollbackMergeDeletionAndCurrent(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	merge := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: obj.Revision, Reason: "private reason identity@example.invalid"}
+	merge := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: obj.Revision}
 	preview, e := s.PreviewMerge(ctx, p, "course-other", merge)
 	if e != nil {
 		t.Fatal(e)
@@ -182,7 +182,7 @@ func TestDiscoveryEventsRollbackMergeDeletionAndCurrent(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.Delete(ctx, p, "teacher", "delete", c.ObjectState{Revision: 1, Reason: "remove private content"}); e != nil {
+	if _, e = s.Delete(ctx, p, "teacher", "delete", c.ObjectState{Revision: 1}); e != nil {
 		t.Fatal(e)
 	}
 	current, e := s.DiscoveryCurrent(ctx, c.Principal{Subject: "issuer:student"}, []string{"course", "course-other", "teacher", "teacher2", "missing"})
@@ -309,7 +309,7 @@ func TestDiscoverySnapshotStableWithUpdatesLateCommitsAndRetention(t *testing.T)
 	if e = <-done; e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.Delete(ctx, p, "teacher", "delete", c.ObjectState{Revision: 1, Reason: "deleted"}); e != nil {
+	if _, e = s.Delete(ctx, p, "teacher", "delete", c.ObjectState{Revision: 1}); e != nil {
 		t.Fatal(e)
 	}
 	seen := map[string]c.DiscoveryDocument{page.Items[0].Target.ID: page.Items[0]}

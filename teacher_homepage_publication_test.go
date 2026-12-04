@@ -167,7 +167,7 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 		t.Fatal(err)
 	}
 	inactive, err := s.SetState(ctx, admin, teacher, "independent-inactive", c.ObjectState{
-		Revision: current.Revision, Inactive: true, Reason: "Synthetic directory maintenance",
+		Revision: current.Revision, Inactive: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 		t.Fatalf("inactive grant: %v", err)
 	}
 	if _, err := s.SetState(ctx, admin, teacher, "independent-active", c.ObjectState{
-		Revision: inactive.Revision, Inactive: false, Reason: "Synthetic directory restoration",
+		Revision: inactive.Revision, Inactive: false,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,6 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 	}
 	in := c.MergeInput{
 		TargetID: other, SourceRevision: source.Revision, TargetRevision: target.Revision,
-		Reason: "Synthetic canonical merge",
 	}
 	plan, err := s.PreviewMerge(ctx, admin, teacher, in)
 	if err != nil {
@@ -240,7 +239,7 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 		t.Fatal(err)
 	}
 	if _, err := s.SetState(ctx, admin, taught, "recently-approved-inactive", c.ObjectState{
-		Revision: taughtObject.Revision, Inactive: true, Reason: "Synthetic directory maintenance",
+		Revision: taughtObject.Revision, Inactive: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

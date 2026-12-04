@@ -114,7 +114,7 @@ func TestTeacherHomepageRequestsPostgresAuthorizationAndReview(t *testing.T) {
 	for _, actor := range []string{homepageReader, "issuer:school-reader", "issuer:other-admin"} {
 		homepageCall(t, h, http.MethodGet, homepageAdminRequests, actor, "", "", http.StatusForbidden)
 		homepageCall(t, h, http.MethodGet, homepageAdminRequests+"/"+first.ID, actor, "", "", http.StatusForbidden)
-		homepageCall(t, h, http.MethodPut, homepageAdminRequests+"/"+first.ID+"/decision", actor, "deny-review", `{"action":"reject","expected_revision":1,"note":"Synthetic decision"}`, http.StatusForbidden)
+		homepageCall(t, h, http.MethodPut, homepageAdminRequests+"/"+first.ID+"/decision", actor, "deny-review", `{"action":"reject","expected_revision":1}`, http.StatusForbidden)
 	}
 	pageURL := homepageAdminRequests + "?limit=1"
 	page := homepageDecode[homepageRequestPage](t, homepageCall(t, h, http.MethodGet, pageURL, homepageAdmin, "", "", http.StatusOK))
@@ -137,8 +137,10 @@ func TestTeacherHomepageRequestsPostgresAuthorizationAndReview(t *testing.T) {
 	homepageCall(t, h, http.MethodPost, homepageOwnRequests, homepageOwner, "owned", email, http.StatusForbidden)
 	ownership.revoked.Store(false)
 
-	const approval = `{"action":"approve","expected_revision":1,"expected_homepage_revision":0,"note":"Institute confirmed this correction"}`
+	const approval = `{"action":"approve","expected_revision":1,"expected_homepage_revision":0}`
 	change := homepageAdminRequests + "/" + first.ID + "/decision"
+	const legacyApproval = `{"action":"approve","expected_revision":1,"expected_homepage_revision":0,"note":"Old input"}`
+	homepageCall(t, h, http.MethodPut, change, homepageAdmin, "legacy-approve", legacyApproval, http.StatusBadRequest)
 	ownership.revoked.Store(true)
 	homepageCall(t, h, http.MethodPut, change, homepageAdmin, "approve", approval, http.StatusForbidden)
 	ownership.revoked.Store(false)
@@ -147,11 +149,11 @@ func TestTeacherHomepageRequestsPostgresAuthorizationAndReview(t *testing.T) {
 		t.Fatalf("invalid approval: %+v", approved)
 	}
 	ownReceipt := homepageDecode[homepageRequestReceipt](t, homepageCall(t, h, http.MethodGet, detail, homepageOwner, "", "", http.StatusOK))
-	if ownReceipt.Status != approved.Status || ownReceipt.ResolutionNote != approved.ResolutionNote {
-		t.Fatalf("owner does not see the result and note: %+v", ownReceipt)
+	if ownReceipt.Status != approved.Status || ownReceipt.ResolutionNote != "" || approved.ResolutionNote != "" {
+		t.Fatalf("owner does not see the structured result: %+v", ownReceipt)
 	}
 	homepageCall(t, h, http.MethodPut, homepageAdminRequests+"/"+second.ID+"/decision", homepageAdmin, "stale-profile", approval, http.StatusConflict)
-	const reject = `{"action":"reject","expected_revision":1,"note":"Keep the verified phone number"}`
+	const reject = `{"action":"reject","expected_revision":1}`
 	rejected := homepageDecode[homepageRequestReceipt](t, homepageCall(t, h, http.MethodPut, homepageAdminRequests+"/"+second.ID+"/decision", homepageAdmin, "reject", reject, http.StatusOK))
 	if rejected.Revision != 2 || rejected.Status != "rejected" {
 		t.Fatalf("invalid rejection: %+v", rejected)
@@ -161,7 +163,7 @@ func TestTeacherHomepageRequestsPostgresAuthorizationAndReview(t *testing.T) {
 	if profile == nil || profile.Email != homepageProposedEmail || profile.Phone != "555-0100" {
 		t.Fatal("approval or rejection did not apply correctly")
 	}
-	if strings.Contains(pub.Body.String(), homepagePrivateNote) || strings.Contains(pub.Body.String(), ownReceipt.ResolutionNote) {
+	if strings.Contains(pub.Body.String(), homepagePrivateNote) {
 		t.Fatal("request annotations reached public output")
 	}
 
@@ -175,7 +177,7 @@ func TestTeacherHomepageRequestsPostgresAuthorizationAndReview(t *testing.T) {
 	}
 	homepageAssertPending(t, homepageCall(t, h, http.MethodPost, homepageOwnRequests, homepageOwner, "under-hidden", hidden, http.StatusOK))
 	rev = homepageSet(t, h, rev, "stopped", "[]", "stop-before-approval")
-	supplementDecision := fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":%d,"note":"Approved the revised office role"}`, rev)
+	supplementDecision := fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":%d}`, rev)
 	homepageCall(t, h, http.MethodPut, homepageAdminRequests+"/"+third.ID+"/decision", homepageAdmin, "approve-while-stopped", supplementDecision, http.StatusOK)
 	if profile := homepagePublicProfile(t, h, homepagePublic); profile != nil {
 		t.Fatal("request approval resumed a stopped homepage")
@@ -226,7 +228,7 @@ func checkRequestPortraitStorage(t *testing.T, store c.TeacherImageStorage) {
 	homepageCall(t, h, http.MethodGet, portraitURL, homepageReader, "", "", http.StatusNotFound)
 	homepageCall(t, h, http.MethodGet, objectPath, homepageReader, "", "", http.StatusNotFound)
 
-	approve := `{"action":"approve","expected_revision":1,"expected_homepage_revision":0,"note":"Approved after checking the teacher's identity"}`
+	approve := `{"action":"approve","expected_revision":1,"expected_homepage_revision":0}`
 	homepageCall(t, h, http.MethodPut, homepageAdminRequests+"/"+proposal.ID+"/decision", homepageAdmin, "approve-portrait", approve, http.StatusOK)
 	if _, err := s.FlushPendingProjection(context.Background(), p, "school"); err != nil {
 		t.Fatal("publish independently approved directory entry", err)
@@ -271,8 +273,7 @@ func TestTeacherHomepageRequestsPostgresDecisionAndOutboxAtomicity(t *testing.T)
 	}
 	requestURL := homepageAdminRequests + "/" + submitted.ID
 	decision := requestURL + "/decision"
-	const resolutionNote = "Synthetic private approval note"
-	body := fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":0,"note":%q}`, resolutionNote)
+	const body = `{"action":"approve","expected_revision":1,"expected_homepage_revision":0}`
 	const key = "durable-resolution"
 
 	ctx := context.Background()
@@ -325,7 +326,7 @@ func TestTeacherHomepageRequestsPostgresDecisionAndOutboxAtomicity(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{homepageProposedEmail, homepagePrivateNote, resolutionNote, homepageOwner} {
+	for _, private := range []string{homepageProposedEmail, homepagePrivateNote, homepageOwner} {
 		if bytes.Contains(payload, []byte(private)) {
 			t.Fatal("notification event contains request payload or account identity")
 		}
