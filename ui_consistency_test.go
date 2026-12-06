@@ -68,7 +68,7 @@ func TestUIDirectoryCacheInvalidatesMetadataAndTeacherMarkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(ctx, admin, "course", "hide-cache", c.ObjectState{Revision: object.Revision, Inactive: true, Reason: "Synthetic state change"}); err != nil {
+	if _, err := s.SetState(ctx, admin, "course", "hide-cache", c.ObjectState{Revision: object.Revision, Inactive: true}); err != nil {
 		t.Fatal(err)
 	}
 	v, err = s.ReadDirectory(ctx, p, q)
@@ -373,7 +373,7 @@ func TestUIDirectoryTeacherAliasAndPinnedDefaultCache(t *testing.T) {
 		if _, err := s.Import(ctx, admin, "alias-directory-seed", in); err != nil {
 			t.Fatal(err)
 		}
-		mergeIn := c.MergeInput{TargetID: "teacher", SourceRevision: 1, TargetRevision: 1, Reason: "merge duplicate teacher"}
+		mergeIn := c.MergeInput{TargetID: "teacher", SourceRevision: 1, TargetRevision: 1}
 		preview, err := s.PreviewMerge(ctx, admin, "teacher-alias-old", mergeIn)
 		if err != nil {
 			t.Fatal(err)

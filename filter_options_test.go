@@ -91,7 +91,7 @@ func TestFilterOptionsNonzeroCountsAndRevisionInvalidation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.SetState(ctx, p, "new-course", "hide", c.ObjectState{Revision: object.Revision, Inactive: true, Reason: "Synthetic hide"}); e != nil {
+	if _, e = s.SetState(ctx, p, "new-course", "hide", c.ObjectState{Revision: object.Revision, Inactive: true}); e != nil {
 		t.Fatal(e)
 	}
 	if v := check("course"); v.Total != 1 || len(v.Categories) != 1 {

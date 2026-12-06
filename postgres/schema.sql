@@ -215,6 +215,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS catalog_teacher_refresh_active ON catalog.teac
 CREATE INDEX IF NOT EXISTS catalog_teacher_refresh_latest ON catalog.teacher_refresh_runs(school_id,requested_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS catalog_teacher_refresh_position ON catalog.teacher_refresh_runs(school_id,position DESC);
 CREATE INDEX IF NOT EXISTS catalog_teacher_refresh_prune ON catalog.teacher_refresh_runs(requested_at,id) WHERE status IN ('succeeded','failed','timed_out');
+CREATE TABLE IF NOT EXISTS catalog.teacher_refresh_schedules (
+ school_id text PRIMARY KEY, revision bigint NOT NULL CHECK (revision>0), updated_at timestamptz NOT NULL,
+ policy jsonb NOT NULL CHECK (jsonb_typeof(policy)='object')
+);
 CREATE TABLE IF NOT EXISTS catalog.teacher_unmatched_snapshots (
  school_id text PRIMARY KEY, revision bigint NOT NULL, observed_at timestamptz NOT NULL, digest text NOT NULL
 );

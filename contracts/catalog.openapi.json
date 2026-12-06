@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "StuHelper Catalog",
-    "version": "0.25.0"
+    "version": "0.27.0"
   },
   "servers": [
     {
@@ -3617,6 +3617,190 @@
         }
       }
     },
+    "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule": {
+      "get": {
+        "operationId": "getTeacherRefreshSchedule",
+        "description": "读取本校已发布计划。未设置的计划已暂停。",
+        "parameters": [
+          {
+            "name": "school_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current schedule policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeacherRefreshSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Schedule management or school scope required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "School not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Schedule unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setTeacherRefreshSchedule",
+        "description": "按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。",
+        "parameters": [
+          {
+            "name": "school_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeacherRefreshScheduleInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current schedule policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeacherRefreshSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Schedule management or school scope required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "School not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Schedule revision or idempotency key conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Schedule unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/unmatched": {
       "get": {
         "operationId": "listUnmatchedTeacherSites",
@@ -7220,6 +7404,7 @@
       "MergeInput": {
         "type": "object",
         "additionalProperties": false,
+        "description": "使用来源和目标的当前修订生成合并预览；执行合并时提交对应的预览令牌。服务端自动记录操作审计。",
         "properties": {
           "target_id": {
             "type": "string"
@@ -7230,11 +7415,6 @@
           "target_revision": {
             "type": "integer"
           },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
-          },
           "preview_token": {
             "type": "string"
           }
@@ -7242,8 +7422,7 @@
         "required": [
           "target_id",
           "source_revision",
-          "target_revision",
-          "reason"
+          "target_revision"
         ]
       },
       "MergePreview": {
@@ -7273,23 +7452,18 @@
       "ObjectState": {
         "type": "object",
         "additionalProperties": false,
+        "description": "使用对象当前修订指定启用或停用状态。服务端自动记录操作审计。",
         "properties": {
           "revision": {
             "type": "integer"
           },
           "inactive": {
             "type": "boolean"
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
           }
         },
         "required": [
           "revision",
-          "inactive",
-          "reason"
+          "inactive"
         ]
       },
       "Resolution": {
@@ -8015,6 +8189,94 @@
           }
         }
       },
+      "TeacherRefreshSchedulePolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "days",
+          "start_minute",
+          "window_minutes"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "days": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 28,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 28
+            },
+            "description": "每月所选日期的上限为 28，确保每个月都有对应日期。每月最多入队一次。"
+          },
+          "start_minute": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1439,
+            "description": "北京时间当天自 00:00 起的分钟数。"
+          },
+          "window_minutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 120,
+            "description": "窗口持续分钟数，结束时间不得跨过本日午夜。"
+          }
+        }
+      },
+      "TeacherRefreshScheduleInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_revision",
+          "policy"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/TeacherRefreshSchedulePolicy"
+          }
+        }
+      },
+      "TeacherRefreshSchedule": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "time_zone",
+          "updated_at",
+          "policy"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "int64"
+          },
+          "time_zone": {
+            "type": "string",
+            "enum": [
+              "Asia/Shanghai"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "policy": {
+            "$ref": "#/components/schemas/TeacherRefreshSchedulePolicy"
+          }
+        }
+      },
       "TeacherRefreshInput": {
         "type": "object",
         "additionalProperties": false,
@@ -8699,6 +8961,7 @@
         "additionalProperties": false,
         "properties": {
           "policy": {
+            "description": "提交要随目录重建发布的完整规则。省略时沿用已发布规则。新规则随重建成功的版本生效，并在进程重启后持续有效。",
             "allOf": [{ "$ref": "#/components/schemas/DirectoryPolicy" }],
             "nullable": true
           }
@@ -9706,7 +9969,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2000,
-            "description": "向本人反馈的处理说明，待处理时省略。"
+            "description": "旧记录中的处理说明；当前处理结果见 status。"
           }
         }
       },
@@ -9742,10 +10005,10 @@
       "TeacherHomepageRequestDecisionInput": {
         "type": "object",
         "additionalProperties": false,
+        "description": "批准或拒绝教师主页申请。服务端自动记录结果并通知申请人。",
         "required": [
           "action",
-          "expected_revision",
-          "note"
+          "expected_revision"
         ],
         "properties": {
           "action": {
@@ -9765,12 +10028,6 @@
             "format": "int64",
             "minimum": 0,
             "description": "批准时必填，使用当前教师主页控制修订。拒绝时省略。"
-          },
-          "note": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000,
-            "description": "反馈给申请人的处理结论，去除首尾空白后须有内容。"
           }
         }
       },

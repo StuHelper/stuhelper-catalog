@@ -45,6 +45,13 @@ type DirectoryMetric struct {
 type DirectoryMetricProvider interface {
 	Metrics(context.Context, Principal, string, string) ([]DirectoryMetric, error)
 }
+
+// DirectoryRanking fixes the weights and metric rules for one directory page.
+type DirectoryRanking struct {
+	Config   DirectoryConfig
+	Revision int64
+	Metrics  func(context.Context, Principal, string, string) ([]DirectoryMetric, error)
+}
 type DirectoryItem struct {
 	AvatarURL      string           `json:"avatar_url,omitempty"`
 	Object         Object           `json:"object"`
@@ -104,8 +111,12 @@ type DirectoryTransaction interface {
 	Directory(DirectoryQuery, DirectoryPosition, []DirectoryMetric, DirectoryConfig) (DirectoryResult, error)
 }
 
-func directoryScope(p Principal, q DirectoryQuery, config DirectoryConfig) string {
-	return digest([]any{p.Subject, q.Kind, q.SchoolID, q.DepartmentID, q.DepartmentIDs, q.CategoryID, q.CategoryIDs, q.NatureID, q.TeacherID, q.CreditsMin, q.CreditsMax, q.Query, q.Sort, config})
+func directoryScope(p Principal, q DirectoryQuery, ranking DirectoryRanking) string {
+	scope := []any{p.Subject, q.Kind, q.SchoolID, q.DepartmentID, q.DepartmentIDs, q.CategoryID, q.CategoryIDs, q.NatureID, q.TeacherID, q.CreditsMin, q.CreditsMax, q.Query, q.Sort, ranking.Config}
+	if ranking.Revision > 0 {
+		scope = append(scope, ranking.Revision)
+	}
+	return digest(scope)
 }
 
 func normalizeDirectoryIDs(single *string, multi *[]string) error {
@@ -195,14 +206,27 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 			q.TeacherID = teacher.CanonicalID
 		}
 	}
-	config := s.DirectoryConfig
-	if config == (DirectoryConfig{}) {
-		config = DefaultDirectoryConfig()
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ranking := DirectoryRanking{Config: s.DirectoryConfig}
+	if s.ResolveDirectoryRanking != nil {
+		ranking, err = s.ResolveDirectoryRanking(callCtx)
+		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+				return out, ErrUnavailable
+			}
+			return out, err
+		}
+	} else if s.DirectoryMetrics != nil {
+		ranking.Metrics = s.DirectoryMetrics.Metrics
+		if ranking.Config == (DirectoryConfig{}) {
+			ranking.Config = DefaultDirectoryConfig()
+		}
 	}
-	if config.Validate() != nil || s.DirectoryMetrics == nil {
+	if ranking.Config.Validate() != nil || ranking.Revision < 0 || ranking.Metrics == nil {
 		return out, ErrUnavailable
 	}
-	scope := "catalog.directory.v1:" + directoryScope(p, q, config)
+	scope := "catalog.directory.v1:" + directoryScope(p, q, ranking)
 	cursor, err := openListCursor[DirectoryPosition](ctx, s.Repo, scope, q.After)
 	if err != nil {
 		return out, err
@@ -212,9 +236,7 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 		math.IsNaN(position.Heat) || math.IsInf(position.Heat, 0) || position.Reviews < 0 || position.Recommendation < 0 || position.Recommendation > 4) {
 		return out, ErrInput
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	metrics, err := s.DirectoryMetrics.Metrics(callCtx, p, school, q.Kind)
+	metrics, err := ranking.Metrics(callCtx, p, school, q.Kind)
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 			return out, ErrUnavailable
@@ -244,7 +266,7 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 			return ErrUnavailable
 		}
 		var err error
-		result, err = port.Directory(q, position, metrics, config)
+		result, err = port.Directory(q, position, metrics, ranking.Config)
 		return err
 	})
 	if err != nil {

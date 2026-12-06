@@ -187,7 +187,7 @@ func TestActivitySnapshotSchemaRollbackAndBoundedCleanup(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != "b536d1161b4dbf53db99c3da9760dbe294be6e705f4e8f75541df02c6f318bb7" {
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != "6aad9d98484b0d8eefeaaa437b962f6655f96c2cfe74f5f497bee7206e93d70c" {
 		t.Fatal("activity contract drift")
 	}
 	var definition any

@@ -116,6 +116,7 @@ scenario_tests:
     - display_policy_test.go#TestSportsProjectViewsAndAdminReads
     - display_policy_test.go#TestProjectedViewAllowsWriterToPublishWhileWaitingForSource
   CAT-REFRESH-01:
+    - teacher_refresh_schedule_test.go#TestTeacherRefreshScheduleUsesTheLiveWindowAndRevision
     - teacher_refresh_test.go#TestTeacherRefreshDurableConcurrencyIdempotencyAndTimeout
     - outbox_delivery_test.go#TestBoundedPruningHostAllowlistAndOperationalMetrics
   CAT-REFRESH-02:
@@ -124,6 +125,7 @@ scenario_tests:
     - teacher_refresh_test.go#TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention
     - teacher_refresh_test.go#TestTeacherRefreshUnmatchedKeywordSearchLiteralAndCursorScope
   CAT-REFRESH-03:
+    - teacher_refresh_schedule_test.go#TestTeacherRefreshScheduleHTTPRequiresPermissionAndAuthorizedSchool
     - teacher_refresh_test.go#TestTeacherRefreshAuditAtomicityAndHTTPBoundary
     - teacher_refresh_test.go#TestTeacherRefreshPersistsFailureDiagnosticForMaintenance
     - teacher_refresh_test.go#TestTeacherRefreshPersistsTimeoutProgressThroughArchive
@@ -236,6 +238,7 @@ scenario_tests:
   CAT-ACTIVITY-02:
     - activity_window_test.go#TestActivityWindowBeijingCalendar
     - activity_window_test.go#TestDirectoryAllTimeHeatAndMidnightCursor
+    - activity_window_test.go#TestDirectoryBindsHeatAndPaginationToPublishedRankingRevision
     - activity_window_test.go#TestDirectoryPageOmitsWindowDays
   CAT-ACTIVITY-03:
     - postgres/activity_calendar_test.go#TestActivityCalendarMigrationRebinsViewsAndPreservesWritesAcrossRollback
@@ -305,6 +308,7 @@ scenario_tests:
     - timetable_test.go#TestTimetableTransactionNotificationAndMigration
   CAT-AUDIT-01:
     - audit_query_test.go#TestPublicAuditQuery
+    - operations_test.go#TestLifecycleHTTPWithoutManualReasonAuditsSuccessfulOperations
     - discovery_test.go#TestDiscoveryEventsRollbackMergeDeletionAndCurrent
     - discovery_test.go#TestProjectedDiscoveryUsesThePublishedTeachingRelations
   CAT-DISCOVERY-01:
@@ -358,6 +362,7 @@ scenario_tests:
   CAT-PROJECTION-01:
     - projection_test.go#TestDirectoryProjectionCutoffOrderingCountsAndAbsentOldCourses
   CAT-PROJECTION-02:
+    - configured_projection_test.go#TestPublishedDirectoryPolicySurvivesStartupAndFormatUpgrade
     - configured_projection_test.go#TestConfiguredProjectionResumesAndPublishesAtomically
     - configured_projection_test.go#TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput
     - configured_projection_test.go#TestConfiguredProjectionOldFormatKeepsNamedDepartmentPagination

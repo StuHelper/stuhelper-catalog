@@ -186,7 +186,7 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 		}
 	}
 	first := publishFixtureDirectory(t, s, admin)
-	if _, e := s.Delete(ctx, admin, "teacher", "delete", c.ObjectState{Revision: 1, Reason: "private reason"}); e != nil {
+	if _, e := s.Delete(ctx, admin, "teacher", "delete", c.ObjectState{Revision: 1}); e != nil {
 		t.Fatal(e)
 	}
 	cfg := timetable()
@@ -276,7 +276,7 @@ func TestOutboxMergeRevisionBelongsToSourceSubject(t *testing.T) {
 	if _, e := s.Correct(ctx, p, "course", "correct", c.Correction{Revision: 1, Name: &name}); e != nil {
 		t.Fatal(e)
 	}
-	input := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 2, Reason: "Confirmed duplicate"}
+	input := c.MergeInput{TargetID: "course", SourceRevision: 1, TargetRevision: 2}
 	preview, e := s.PreviewMerge(ctx, p, "duplicate", input)
 	if e != nil {
 		t.Fatal(e)

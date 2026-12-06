@@ -131,7 +131,7 @@ func TestPublicReadsRejectIncludeInactiveAndHideDeactivatedObjects(t *testing.T)
 				repo := s.Repo.(*postgres.Repository)
 				repo.RequireDirectoryProjection, repo.RequireTeacherDirectory = true, true
 			}
-			mergeIn := c.MergeInput{TargetID: "course-hidden", SourceRevision: 1, TargetRevision: 1, Reason: "merge before hide"}
+			mergeIn := c.MergeInput{TargetID: "course-hidden", SourceRevision: 1, TargetRevision: 1}
 			preview, err := s.PreviewMerge(ctx, admin, "course-hidden-old", mergeIn)
 			if err != nil {
 				t.Fatal(err)
@@ -141,10 +141,10 @@ func TestPublicReadsRejectIncludeInactiveAndHideDeactivatedObjects(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Delete(ctx, admin, "course-hidden", "hide-course", c.ObjectState{Revision: merged.Revision, Reason: "remove inappropriate course"}); err != nil {
+			if _, err := s.Delete(ctx, admin, "course-hidden", "hide-course", c.ObjectState{Revision: merged.Revision}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Delete(ctx, admin, "teacher2", "hide-teacher", c.ObjectState{Revision: 1, Reason: "remove private biography"}); err != nil {
+			if _, err := s.Delete(ctx, admin, "teacher2", "hide-teacher", c.ObjectState{Revision: 1}); err != nil {
 				t.Fatal(err)
 			}
 

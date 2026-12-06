@@ -478,6 +478,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/refresh-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 读取本校已发布计划。未设置的计划已暂停。 */
+        get: operations["getTeacherRefreshSchedule"];
+        /** @description 按当前修订发布本校计划。只处理此版本发布后才开始的窗口，不触发正在进行或错过的窗口。 */
+        put: operations["setTeacherRefreshSchedule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/catalog/admin/schools/{school_id}/teacher-sites/unmatched": {
         parameters: {
             query?: never;
@@ -1006,11 +1024,11 @@ export interface components {
             /** @description 截止学期及以后纳入当前投影的开课记录数量。 */
             offering_count: number;
         };
+        /** @description 使用来源和目标的当前修订生成合并预览；执行合并时提交对应的预览令牌。服务端自动记录操作审计。 */
         MergeInput: {
             target_id: string;
             source_revision: number;
             target_revision: number;
-            reason: string;
             preview_token?: string;
         };
         MergePreview: {
@@ -1019,10 +1037,10 @@ export interface components {
             aliases: number;
             preview_token: string;
         };
+        /** @description 使用对象当前修订指定启用或停用状态。服务端自动记录操作审计。 */
         ObjectState: {
             revision: number;
             inactive: boolean;
-            reason: string;
         };
         Resolution: {
             object: components["schemas"]["Object"];
@@ -1196,6 +1214,29 @@ export interface components {
             both: number;
             /** Format: int64 */
             eligible: number;
+        };
+        TeacherRefreshSchedulePolicy: {
+            enabled: boolean;
+            /** @description 每月所选日期的上限为 28，确保每个月都有对应日期。每月最多入队一次。 */
+            days: number[];
+            /** @description 北京时间当天自 00:00 起的分钟数。 */
+            start_minute: number;
+            /** @description 窗口持续分钟数，结束时间不得跨过本日午夜。 */
+            window_minutes: number;
+        };
+        TeacherRefreshScheduleInput: {
+            /** Format: int64 */
+            expected_revision: number;
+            policy: components["schemas"]["TeacherRefreshSchedulePolicy"];
+        };
+        TeacherRefreshSchedule: {
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            time_zone: "Asia/Shanghai";
+            /** Format: date-time */
+            updated_at: string | null;
+            policy: components["schemas"]["TeacherRefreshSchedulePolicy"];
         };
         TeacherRefreshInput: {
             /** @enum {string} */
@@ -1438,6 +1479,7 @@ export interface components {
             failure_reason: string;
         };
         DirectoryProjectionRebuildInput: {
+            /** @description 提交要随目录重建发布的完整规则。省略时沿用已发布规则。新规则随重建成功的版本生效，并在进程重启后持续有效。 */
             policy?: components["schemas"]["DirectoryPolicy"] | null;
         };
         DirectoryProjectionStatus: {
@@ -1779,7 +1821,7 @@ export interface components {
              * @description 处理完成时间，待处理时省略。
              */
             resolved_at?: string;
-            /** @description 向本人反馈的处理说明，待处理时省略。 */
+            /** @description 旧记录中的处理说明；当前处理结果见 status。 */
             resolution_note?: string;
         };
         TeacherHomepageRequestPage: {
@@ -1790,6 +1832,7 @@ export interface components {
             /** @description 下一页游标，空字符串表示末页。 */
             next: string;
         };
+        /** @description 批准或拒绝教师主页申请。服务端自动记录结果并通知申请人。 */
         TeacherHomepageRequestDecisionInput: {
             /** @enum {string} */
             action: "approve" | "reject";
@@ -1800,8 +1843,6 @@ export interface components {
              * @description 批准时必填，使用当前教师主页控制修订。拒绝时省略。
              */
             expected_homepage_revision?: number;
-            /** @description 反馈给申请人的处理结论，去除首尾空白后须有内容。 */
-            note: string;
         };
         /** @description 默认投影用单个 U+E000 标示每处被遮盖的联系方式，包括非空的 email、phone 和 office_location。客户端在原位置渲染“查看联系方式”。源文本中的 U+E000 在展示前移除。 */
         TeacherHomepagePublicProfile: {
@@ -4498,6 +4539,155 @@ export interface operations {
                 };
             };
             /** @description Required dependency unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTeacherRefreshSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                school_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current schedule policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeacherRefreshSchedule"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule management or school scope required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description School not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    setTeacherRefreshSchedule: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                school_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeacherRefreshScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description Current schedule policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeacherRefreshSchedule"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule management or school scope required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description School not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule revision or idempotency key conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Schedule unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

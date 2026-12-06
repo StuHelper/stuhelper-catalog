@@ -180,7 +180,7 @@ func TestOpenAPINullableSDKAndOptionalBodyPreviewHeaders(t *testing.T) {
 		reflect.TypeOf(sdk.PreviewImportParams{}).Field(0).Type.Kind() != reflect.Pointer {
 		t.Fatalf("expected optional *string IdempotencyKey in preview SDK params")
 	}
-	badPreview := httptest.NewRequest(http.MethodPost, "/api/v1/catalog/objects/course/merge-preview", strings.NewReader(`{"target_id":"course-dept","source_revision":1,"target_revision":1,"reason":"dup"}`))
+	badPreview := httptest.NewRequest(http.MethodPost, "/api/v1/catalog/objects/course/merge-preview", strings.NewReader(`{"target_id":"course-dept","source_revision":1,"target_revision":1}`))
 	badPreview.Header.Set("X-Role", "admin")
 	badPreview.Header.Set("Idempotency-Key", "bad\x7fkey")
 	badPrevRec := httptest.NewRecorder()

@@ -1,7 +1,7 @@
 ---
 type: spec
 status: Accepted
-updated: 2026-12-02
+updated: 2026-12-05
 ---
 
 # 审计查询与搜索来源
@@ -18,7 +18,9 @@ Snapshot 使用 PostgreSQL 事务可见性和审计保留修订。后插入的�
 
 统一字段为 ID、Source、Actor、Target、Action、Scope、Reason、Result、CreatedAt。只查询显式审计列，不返回 data、身份材料、正文或导入载荷。Actor 为认证系统提供的稳定主体键，不能传入原始身份材料。
 
-Reason 使用 catalog.merge 或 catalog.state_change 操作分类码，其余返回空字符串。管理员自由文本原因继续保留在原有私有业务记录中，不进入公开摘要。业务成功事务明确写入 success；未声明结果时保存并返回 unknown，不根据事件类型推测成功。
+合并预览使用来源和目标的当前修订。执行时提交预览令牌，停用或启用时提交目录对象的当前修订和目标状态。服务端从可信会话和操作记录操作者、对象、时间和结果。
+
+合并和状态变更的 `Reason` 分别是系统分类码 `catalog.merge` 和 `catalog.state_change`。历史人工说明保留在原有私有业务记录中。业务成功事务写入 `success`，缺少结果的历史记录返回 `unknown`。
 
 业务写入与审计在同一事务提交。审计查询读取结构化审计列，无法证明原因或结果的旧记录分别使用空原因与 `unknown`。
 

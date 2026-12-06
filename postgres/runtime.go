@@ -23,6 +23,7 @@ func (r *Repository) CheckRuntime(ctx context.Context) error {
 		err = r.DB.QueryRowContext(ctx, `SELECT has_table_privilege(current_user,'catalog.teacher_directory','SELECT')
  AND has_table_privilege(current_user,'catalog.teacher_site_sources','SELECT')
  AND has_table_privilege(current_user,'catalog.teacher_refresh_runs','SELECT,INSERT,UPDATE')
+ AND has_table_privilege(current_user,'catalog.teacher_refresh_schedules','SELECT,INSERT,UPDATE')
  AND has_table_privilege(current_user,'catalog.teacher_unmatched_sites','SELECT,INSERT,DELETE')
  AND has_table_privilege(current_user,'catalog.teacher_unmatched_snapshots','SELECT,INSERT,UPDATE')
  AND (SELECT bool_and(has_table_privilege(current_user,'catalog.'||name,verb))
