@@ -17,8 +17,9 @@ func (h Handler) filterOptions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	v, e := h.Service.ReadFilterOptions(r.Context(), p, r.URL.Query().Get("kind"), r.URL.Query().Get("school_id"))
-	respond(w, v, e)
+	var school string
+	v, e := h.Service.ReadFilterOptions(c.WithResolvedSchool(r.Context(), &school), p, r.URL.Query().Get("kind"), r.URL.Query().Get("school_id"))
+	respondConditional(w, r, "catalog/filter-options:"+p.Subject+":"+school+":"+r.URL.RawQuery, v, e)
 }
 func (h Handler) teacherRefreshRoutes(m *http.ServeMux) {
 	const root = "/api/v1/catalog/admin/schools/{school_id}/teacher-sites"

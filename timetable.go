@@ -140,12 +140,17 @@ func (s *Service) GetTimetable(ctx context.Context, p Principal, school, term st
 	if !ValidID(school) || !ValidID(term) {
 		return out, ErrInput
 	}
-	e := s.Repo.Transaction(ctx, func(t Transaction) error {
+	_, _, floor, e := s.StartTermCutoff(ctx, school)
+	if e != nil {
+		return out, e
+	}
+	ctx = WithFirstTermOrderKey(ctx, floor)
+	e = s.Repo.Transaction(ctx, func(t Transaction) error {
 		order, err := t.SchoolTermOrder(school, term)
 		if err != nil {
 			return err
 		}
-		if order < FirstTermOrderKey() {
+		if order < floor {
 			return ErrNotFound
 		}
 		out, err = t.Timetable(school, term)
@@ -175,8 +180,12 @@ func (s *Service) PutTimetable(ctx context.Context, p Principal, in Timetable) (
 		if term.Object.Kind != "term" || term.Object.SchoolID != in.SchoolID {
 			return ErrInput
 		}
+		_, _, floor, e := s.StartTermCutoff(ctx, in.SchoolID)
+		if e != nil {
+			return e
+		}
 		order, e := t.SchoolTermOrder(in.SchoolID, in.TermID)
-		if errors.Is(e, ErrNotFound) || e == nil && order < FirstTermOrderKey() {
+		if errors.Is(e, ErrNotFound) || e == nil && order < floor {
 			return ErrInput
 		}
 		if e != nil {

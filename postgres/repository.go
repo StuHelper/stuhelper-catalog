@@ -58,24 +58,26 @@ type Repository struct {
 	directoryData              *directoryCache
 }
 type transaction struct {
-	imageRegistryDB         *sql.DB
-	teacherImageStorage     catalog.TeacherImageStorage
-	projectionRead          bool
-	repoDirectoryProjection bool
-	projectionSchools       map[string]bool
-	projectionManagedCache  map[string]bool
-	projectionAttempt       string
-	directoryData           *directoryCache
-	requireTeacherDirectory bool
-	repoTeacherDirectory    bool
-	pendingTeachers         map[string]bool
-	pendingTeacherSchools   map[string]bool
-	teachingTime            time.Time
-	mutationTime            time.Time
-	bodyImageQuotaExceeded  bool
-	tx                      *sql.Tx
-	ctx                     context.Context
-	objects                 map[string]catalog.Record
+	imageRegistryDB           *sql.DB
+	teacherImageStorage       catalog.TeacherImageStorage
+	projectionRead            bool
+	repoDirectoryProjection   bool
+	projectionSchools         map[string]bool
+	projectionManagedCache    map[string]bool
+	projectionAttempt         string
+	projectionCutoffExplicit  bool
+	projectionEffectiveCutoff int
+	directoryData             *directoryCache
+	requireTeacherDirectory   bool
+	repoTeacherDirectory      bool
+	pendingTeachers           map[string]bool
+	pendingTeacherSchools     map[string]bool
+	teachingTime              time.Time
+	mutationTime              time.Time
+	bodyImageQuotaExceeded    bool
+	tx                        *sql.Tx
+	ctx                       context.Context
+	objects                   map[string]catalog.Record
 }
 
 func safe(e error) error {
@@ -305,7 +307,7 @@ func (t *transaction) ActiveSourceEnrollments(subject, school, source string, li
 	return list[catalog.Enrollment](t, `SELECT en.data FROM catalog.enrollments en
  LEFT JOIN catalog.term_orders tr ON tr.id=catalog.canonical(en.term_id) AND tr.school_id=en.school_id
  WHERE en.subject=$1 AND en.school_id=$2 AND en.data->>'source_id'=$3 AND en.active
- AND ($5=0 OR tr.sort_key BETWEEN $6 AND $5) ORDER BY en.id LIMIT $4`, subject, school, source, limit, through, catalog.FirstTermOrderKey())
+ AND ($5=0 OR tr.sort_key BETWEEN $6 AND $5) ORDER BY en.id LIMIT $4`, subject, school, source, limit, through, catalog.FirstTermOrderKeyFor(t.ctx))
 }
 
 func (t *transaction) DeleteOwnerEnrollments(owner string) ([]catalog.OwnedEnrollmentSource, error) {
@@ -357,7 +359,7 @@ func (t *transaction) enrollments(subject, school, course, term, after string, l
  FROM jsonb_array_elements_text(COALESCE(NULLIF(owned.data->'teacher_ids','null'::jsonb),'[]'::jsonb))))
  FROM owned`+join+` WHERE $5='' OR (term_order_key<(SELECT term_order_key FROM owned WHERE id=$5)
  OR (term_order_key=(SELECT term_order_key FROM owned WHERE id=$5) AND owned.id>$5))
- ORDER BY term_order_key DESC,owned.id LIMIT $6`, subject, school, course, term, after, limit, through, catalog.FirstTermOrderKey())
+ ORDER BY term_order_key DESC,owned.id LIMIT $6`, subject, school, course, term, after, limit, through, catalog.FirstTermOrderKeyFor(t.ctx))
 }
 
 func (t *transaction) Replay(key string) (catalog.Replay, error) {

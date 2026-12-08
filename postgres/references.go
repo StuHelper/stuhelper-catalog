@@ -13,7 +13,7 @@ func (t *transaction) OwnedReferences(subject, school string, ids []string, thro
  OR COALESCE(en.data->'teacher_ids','[]'::jsonb) ? requested.id)) OR EXISTS(SELECT 1 FROM owned en JOIN catalog.projection_heads h ON h.school_id=en.school_id
  JOIN catalog.projection_sports_classes m ON m.version=h.version AND m.class_id=catalog.canonical(COALESCE(en.data->>'class_id',''))
  AND m.source_course_id=catalog.canonical(en.course_id) AND m.term_id=catalog.canonical(en.term_id) AND m.reason=''
- WHERE m.project_id=requested.id) ORDER BY requested.id`, subject, ids, school, through, c.FirstTermOrderKey())
+ WHERE m.project_id=requested.id) ORDER BY requested.id`, subject, ids, school, through, c.FirstTermOrderKeyFor(t.ctx))
 	if e != nil {
 		return nil, safe(e)
 	}

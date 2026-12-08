@@ -15,7 +15,7 @@ func (t *transaction) OwnReviewCandidates(owner, school string, through int) ([]
  JOIN catalog.term_orders tr ON tr.id=catalog.canonical(en.term_id) AND tr.school_id=en.school_id
  WHERE en.subject=$1 AND en.school_id=$2 AND en.active AND tr.sort_key BETWEEN $4 AND $3
  AND EXISTS(SELECT 1 FROM catalog.projection_variants v WHERE v.version=h.version AND v.course_id=co.id AND v.term_id=tm.id)
- GROUP BY co.id,co.name,tm.id,tm.name,tm.term_key ORDER BY tm.term_key DESC,co.id LIMIT 2001`, owner, school, through, c.FirstTermOrderKey())
+ GROUP BY co.id,co.name,tm.id,tm.name,tm.term_key ORDER BY tm.term_key DESC,co.id LIMIT 2001`, owner, school, through, c.FirstTermOrderKeyFor(t.ctx))
 		if err == nil && len(rows) > 2000 {
 			return nil, c.ErrUnavailable
 		}
@@ -26,7 +26,7 @@ func (t *transaction) OwnReviewCandidates(owner, school string, through int) ([]
  JOIN catalog.objects term ON term.id=catalog.canonical(en.term_id) AND term.kind='term' AND term.school_id=en.school_id
  JOIN catalog.term_orders tr ON tr.id=term.id AND tr.school_id=en.school_id
  WHERE en.subject=$1 AND en.school_id=$2 AND en.active AND tr.sort_key BETWEEN $4 AND $3 AND NOT COALESCE((co.data->'object'->>'inactive')::boolean,false)
- AND NOT COALESCE((term.data->'object'->>'inactive')::boolean,false) LIMIT 2001`, owner, school, through, c.FirstTermOrderKey())
+ AND NOT COALESCE((term.data->'object'->>'inactive')::boolean,false) LIMIT 2001`, owner, school, through, c.FirstTermOrderKeyFor(t.ctx))
 	if err == nil && len(rows) > 2000 {
 		return nil, c.ErrUnavailable
 	}

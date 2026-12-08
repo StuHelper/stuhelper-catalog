@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/StuHelper/stuhelper-platform/transport"
 )
 
 const (
@@ -18,10 +20,44 @@ const (
 	maxJSONResponse = 64 << 20
 )
 
+func inspectIfNoneMatch(values []string) (hasWildcard, hasV1 bool) {
+	for _, line := range values {
+		inQuotes := false
+		start := 0
+		checkToken := func(raw string) {
+			token := strings.TrimSpace(raw)
+			if token == "*" {
+				hasWildcard = true
+			}
+			if strings.HasPrefix(token, `"v1:`) || strings.HasPrefix(token, `W/"v1:`) {
+				hasV1 = true
+			}
+		}
+		for i := 0; i < len(line); i++ {
+			switch line[i] {
+			case '"':
+				inQuotes = !inQuotes
+			case ',':
+				if !inQuotes {
+					checkToken(line[start:i])
+					start = i + 1
+				}
+			}
+		}
+		checkToken(line[start:])
+	}
+	return hasWildcard, hasV1
+}
+
 // Middleware applies the translation only at the HTTP boundary. The caller
 // chooses which API groups exchange Catalog references with browser clients.
 func (c *Codec) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origValues := append([]string(nil), r.Header.Values("If-None-Match")...)
+		origReq := r.Clone(r.Context())
+		if len(origValues) > 1 {
+			origReq.Header.Set("If-None-Match", strings.Join(origValues, ", "))
+		}
 		r, scope, err := c.request(r)
 		if err != nil {
 			if errors.Is(err, errReferenceStore) {
@@ -31,7 +67,22 @@ func (c *Codec) Middleware(next http.Handler) http.Handler {
 			}
 			return
 		}
-		response := &publicResponse{ResponseWriter: w, content: c, scope: scope, ctx: r.Context()}
+		// Keep client's conditional JSON ETag validators at the public boundary so
+		// internal tags on any If-None-Match header line never match downstream;
+		// wildcard '*' still passes through live auth and has its 304 ETag translated.
+		hasWildcard, hasV1 := inspectIfNoneMatch(origValues)
+		if hasWildcard {
+			r.Header.Set("If-None-Match", "*")
+		} else if hasV1 {
+			r.Header.Del("If-None-Match")
+		}
+		response := &publicResponse{
+			ResponseWriter: w,
+			content:        c,
+			scope:          scope,
+			req:            origReq,
+			ctx:            r.Context(),
+		}
 		next.ServeHTTP(response, r)
 		response.finish()
 	})
@@ -235,6 +286,7 @@ type publicResponse struct {
 	http.ResponseWriter
 	content *Codec
 	scope   string
+	req     *http.Request
 	ctx     context.Context
 	body    bytes.Buffer
 	status  int
@@ -249,6 +301,21 @@ func (w *publicResponse) WriteHeader(status int) {
 		return
 	}
 	w.status = status
+	if status == http.StatusNotModified {
+		if upstreamETag := w.Header().Get("ETag"); strings.HasPrefix(upstreamETag, `"v1:`) && !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			w.Header().Del("Content-Length")
+			w.Header().Del("ETag")
+			wildReq := w.req.Clone(w.ctx)
+			wildReq.Header.Set("If-None-Match", "*")
+			transport.RespondConditionalJSON(w.ResponseWriter, wildReq, transport.ConditionalOptions{
+				ScopeVary:    "publicids:" + w.scope,
+				ETagRevision: w.content.etagRevision(w.scope, upstreamETag),
+				Public:       false,
+				ComputeBody:  func() (any, error) { return nil, nil },
+			})
+			return
+		}
+	}
 	w.json = isJSON(w.Header().Get("Content-Type"))
 	if !w.json {
 		if err := w.linkHeaders(); err != nil {
@@ -256,6 +323,7 @@ func (w *publicResponse) WriteHeader(status int) {
 			w.Header().Del("Content-Length")
 			w.Header().Del("Location")
 			w.Header().Del("Content-Location")
+			w.Header().Del("ETag")
 			httpError(w.ResponseWriter, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
@@ -337,7 +405,21 @@ func (w *publicResponse) finish() {
 		w.Header().Del("Content-Length")
 		w.Header().Del("Location")
 		w.Header().Del("Content-Location")
+		w.Header().Del("ETag")
 		httpError(w.ResponseWriter, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	upstreamETag := w.Header().Get("ETag")
+	cacheable := w.status == http.StatusOK && upstreamETag != "" && !strings.Contains(w.Header().Get("Cache-Control"), "no-store")
+	if cacheable {
+		w.Header().Del("Content-Length")
+		w.Header().Del("ETag")
+		transport.RespondConditionalJSON(w.ResponseWriter, w.req, transport.ConditionalOptions{
+			ScopeVary:    "publicids:" + w.scope,
+			ETagRevision: w.content.etagRevision(w.scope, upstreamETag),
+			Public:       false,
+			ComputeBody:  func() (any, error) { return json.RawMessage(payload), nil },
+		})
 		return
 	}
 	if len(payload) > 0 {
@@ -345,7 +427,7 @@ func (w *publicResponse) finish() {
 		w.Header().Del("ETag")
 	}
 	w.ResponseWriter.WriteHeader(w.status)
-	if len(payload) > 0 {
+	if len(payload) > 0 && w.req.Method != http.MethodHead {
 		_, _ = w.ResponseWriter.Write(payload)
 	}
 }

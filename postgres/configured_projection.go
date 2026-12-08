@@ -14,6 +14,7 @@ type projectionInput struct {
 	head, revision int64
 	format         int
 	policy         c.DirectoryPolicy
+	cutoffExplicit bool
 }
 
 func (t *transaction) projectionInput(school string) (projectionInput, error) {
@@ -31,8 +32,13 @@ func (t *transaction) projectionInput(school string) (projectionInput, error) {
 	if fenced {
 		return v, c.ErrConflict
 	}
-	if json.Unmarshal(policy, &v.policy) != nil {
-		return v, c.ErrUnavailable
+	if v.head != 0 {
+		decoded, explicit, _, decErr := decodeHeadPolicy(policy)
+		if decErr != nil {
+			return v, c.ErrUnavailable
+		}
+		v.policy = decoded
+		v.cutoffExplicit = explicit
 	}
 	return v, nil
 }
@@ -62,17 +68,31 @@ func (t *transaction) AdvanceConfiguredProjection(school string, bootstrapPolicy
 		return input.head, 0, err == nil, safe(err)
 	}
 	policy := bootstrapPolicy
+	cutoffExplicit := false
 	if input.head != 0 {
 		policy = input.policy
+		cutoffExplicit = input.cutoffExplicit
+		if !cutoffExplicit {
+			year, season, _, _ := c.FirstTermCutoffFor(t.ctx)
+			policy.CutoffYear = year
+			policy.CutoffSeason = season
+		}
 		if !policy.Valid() {
 			return 0, 0, false, c.ErrUnavailable
 		}
+	} else {
+		// Initial staged bootstrap uses the caller's policy as display config,
+		// bounded below by the school's dynamic start-term policy.
+		cutoffExplicit = true
 	}
+	effectiveCutoff := t.resolveEffectiveProjectionCutoff(policy, cutoffExplicit)
+	t.projectionCutoffExplicit = cutoffExplicit
+	t.projectionEffectiveCutoff = effectiveCutoff
 	var version, base, revision int64
 	var step, format int
-	var raw []byte
-	err = t.tx.QueryRowContext(t.ctx, `SELECT version,build_base,source_revision,format_version,build_step,report
- FROM catalog.projection_generations WHERE school_id=$1 AND build_step IS NOT NULL`, school).Scan(&version, &base, &revision, &format, &step, &raw)
+	var raw, genPolicyRaw []byte
+	err = t.tx.QueryRowContext(t.ctx, `SELECT version,build_base,source_revision,format_version,build_step,report,policy
+ FROM catalog.projection_generations WHERE school_id=$1 AND build_step IS NOT NULL`, school).Scan(&version, &base, &revision, &format, &step, &raw, &genPolicyRaw)
 	var report c.ProjectionReport
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -94,7 +114,14 @@ func (t *transaction) AdvanceConfiguredProjection(school string, bootstrapPolicy
 	if json.Unmarshal(raw, &report) != nil || report.Version != version {
 		return version, step, false, c.ErrUnavailable
 	}
-	if input.revision != revision || input.head != base || format != projectionFormat || !policy.Equal(report.Policy) {
+	_, _, draftEffectiveCutoff, decErr := decodeHeadPolicy(genPolicyRaw)
+	if decErr != nil {
+		return version, step, false, c.ErrUnavailable
+	}
+	if draftEffectiveCutoff == 0 {
+		draftEffectiveCutoff = c.TermOrderKey(report.Policy.CutoffYear, report.Policy.CutoffSeason)
+	}
+	if input.revision != revision || input.head != base || format != projectionFormat || !policy.Equal(report.Policy) || draftEffectiveCutoff != effectiveCutoff {
 		_, err = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.projection_generations WHERE version=$1 AND build_step IS NOT NULL`, version)
 		return 0, 0, false, safe(err)
 	}
