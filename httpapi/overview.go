@@ -75,7 +75,8 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			respond(w, nil, err)
 			return
 		}
-		v, err := h.Service.ReadDirectory(req.Context(), p, c.DirectoryQuery{
+		var school string
+		v, err := h.Service.ReadDirectory(c.WithResolvedSchool(req.Context(), &school), p, c.DirectoryQuery{
 			Filter:        filter,
 			DepartmentIDs: deptIDs,
 			CategoryIDs:   catIDs,
@@ -83,7 +84,7 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			CreditsMax:    creditsMax,
 			Sort:          q.Get("sort"),
 		})
-		respond(w, v, err)
+		respondConditional(w, req, "catalog/directory:"+p.Subject+":"+school+":"+req.URL.RawQuery, v, err)
 	})
 	m.HandleFunc("GET /api/v1/catalog/me/recent-courses", func(w http.ResponseWriter, req *http.Request) {
 		p, ok := h.principal(w, req)

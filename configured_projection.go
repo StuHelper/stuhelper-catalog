@@ -21,6 +21,13 @@ func (s *Service) AdvanceConfiguredProjection(ctx context.Context, p Principal, 
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	if s.Policies != nil {
+		year, season, orderKey, pErr := s.StartTermCutoff(call, school)
+		if pErr != nil {
+			return 0, 0, false, pErr
+		}
+		call = WithFirstTermCutoff(call, year, season, orderKey)
+	}
 	err = s.Repo.Transaction(call, func(tx Transaction) error {
 		port, ok := tx.(interface {
 			AdvanceConfiguredProjection(string, DirectoryPolicy, time.Time, string) (int64, int, bool, error)

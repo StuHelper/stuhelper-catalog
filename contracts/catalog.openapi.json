@@ -28,6 +28,49 @@
                   "$ref": "#/components/schemas/Page"
                 }
               }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified — current authorized representation matches If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "400": {
@@ -208,6 +251,16 @@
               "default": false
             },
             "description": "普通目录不返回停用对象，传 true 返回 400 invalid_input；管理端使用 /catalog/admin/objects。"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Strong ETag validator returned by a previous 200 response.",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
           }
         ],
         "description": "读取当前学校的可展示目录投影，当前内容权限在每次请求时检查。Catalog 持有平台起始学期（2023 年秋季）。课程须在目录截止学期及以后有开课记录，目录截止学期可进一步收窄。kind=term 仅返回范围内且有可见课程的学期，按 term_order_key 降序、ID 升序分页，前端保持返回顺序。其他类型按 ID 升序。 体育项目作为 kind=course 条目返回 course_type=sports_project。按项目 course_id 查询教师，筛选计数按项目去重。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 kind=teacher&course_id=…、kind=course&teacher_id=… 和 kind=term 保持可用；授课事实只用于计算关联，不返回教学班。",
@@ -225,6 +278,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Object"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified — current authorized representation matches If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -313,6 +409,16 @@
               "default": false
             },
             "description": "设为 true 且官网姓名和资料可展示时返回 teacher_homepage。缺失、false 或姓名未获准展示时省略该字段。独立教师主页接口支持逐字段隐藏。"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Strong ETag validator returned by a previous 200 response.",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
           }
         ],
         "description": "Requires current content admission in the served school: valid campus eligibility or verified teacher status. Missing admission returns 403; unavailable required facts return 503. No preview, content, counts or statistics are returned on rejection. 教师公开查询由服务端目录标记过滤：具有有效授课、官网匹配或经核实的独立主页资料任一依据即可保留。列表、详情、批量查询、筛选选项及计数使用相同依据。未标记的教师详情返回 not_found。 Courses outside the current visible directory projection return not_found, including direct links. 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。 教师详情可选择附带可展示的主页资料。教师院系与职称仍取目录字段。",
@@ -693,6 +799,16 @@
               "type": "string",
               "maxLength": 12899
             }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Strong ETag validator returned by a previous 200 response.",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
           }
         ],
         "responses": {
@@ -702,6 +818,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Lookup"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified — current authorized representation matches If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -798,6 +957,16 @@
               "default": false
             },
             "description": "设为 true 且官网姓名和资料可展示时返回 teacher_homepage。缺失、false 或姓名未获准展示时省略该字段。独立教师主页接口支持逐字段隐藏。"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Strong ETag validator returned by a previous 200 response.",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
           }
         ],
         "responses": {
@@ -807,6 +976,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PublicSummary"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified — current authorized representation matches If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2735,6 +2947,49 @@
                   "$ref": "#/components/schemas/DirectoryPage"
                 }
               }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified — current authorized representation matches If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "400": {
@@ -2946,6 +3201,16 @@
               "minimum": 1,
               "maximum": 100,
               "default": 20
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Strong ETag validator returned by a previous 200 response.",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
             }
           }
         ],
@@ -3333,6 +3598,16 @@
               "type": "string",
               "maxLength": 128
             }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Strong ETag validator returned by a previous 200 response.",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
           }
         ],
         "description": "读取与公开列表相同投影版本的筛选选项，只返回数量大于零的项。课程截止学期、内容状态、学校和教师标记均已应用；当前内容权限在每次请求时检查。 普通目录仅提供学校、院系、分类、性质、学期、课程和教师；term_course、class、assignment、schedule 仅供管理端或受信服务使用。",
@@ -3343,6 +3618,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FilterOptions"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified — current authorized representation matches If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private conditional revalidation directive (private, no-cache) or no-store when uncacheable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong entity tag for the current authorized representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Headers that vary the representation.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -3534,6 +3852,16 @@
         ],
         "description": "Requires catalog.teacher-sites.refresh and current school management scope. Audited durable enqueue. Only one queued/running refresh globally; a competing request returns 409. Replay with the same actor, school, key and mode returns the original run; a different mode conflicts. Use the returned deadline_at as the expiry of the specific run, including queue time. The monthly scheduler only enqueues incremental work. A timeout preserves the published snapshot.",
         "responses": {
+          "202": {
+            "description": "Accepted; asynchronous durable job. Poll status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeacherRefreshRun"
+                }
+              }
+            }
+          },
           "400": {
             "description": "Invalid input",
             "content": {
@@ -3590,16 +3918,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "202": {
-            "description": "Accepted; asynchronous durable job. Poll status.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TeacherRefreshRun"
                 }
               }
             }
@@ -4279,32 +4597,6 @@
           }
         ],
         "responses": {
-          "302": {
-            "description": "Authorized private media redirect valid for 60 seconds",
-            "headers": {
-              "Location": {
-                "required": true,
-                "schema": {
-                  "type": "string",
-                  "format": "uri"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Teacher image signature issuance limit exceeded",
-            "headers": {
-              "Retry-After": {
-                "required": true,
-                "description": "Seconds until the next issuance window",
-                "schema": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 60
-                }
-              }
-            }
-          },
           "200": {
             "description": "128 × 128 JPEG，最多 32 KiB。",
             "headers": {
@@ -4330,6 +4622,18 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Authorized private media redirect valid for 60 seconds",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
                 }
               }
             }
@@ -4370,6 +4674,20 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Teacher image signature issuance limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "required": true,
+                "description": "Seconds until the next issuance window",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
                 }
               }
             }
@@ -4423,8 +4741,6 @@
           }
         ],
         "responses": {
-          "302": {"description": "Authorized private media redirect valid for 60 seconds", "headers": {"Location": {"required": true, "schema": {"type": "string", "format": "uri"}}}},
-          "429": {"description": "Teacher image signature issuance limit exceeded", "headers": {"Retry-After": {"required": true, "description": "Seconds until the next issuance window", "schema": {"type": "integer", "minimum": 1, "maximum": 60}}}},
           "200": {
             "description": "当前已验证的本地照片。总大小最多 2 MiB，每边最多 4096 像素，面积最多 8,388,608 像素。",
             "headers": {
@@ -4456,6 +4772,18 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Authorized private media redirect valid for 60 seconds",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
                 }
               }
             }
@@ -4496,6 +4824,20 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Teacher image signature issuance limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "required": true,
+                "description": "Seconds until the next issuance window",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
                 }
               }
             }
@@ -5299,8 +5641,6 @@
           }
         ],
         "responses": {
-          "302": {"description": "Authorized private media redirect valid for 60 seconds", "headers": {"Location": {"required": true, "schema": {"type": "string", "format": "uri"}}}},
-          "429": {"description": "Teacher image signature issuance limit exceeded", "headers": {"Retry-After": {"required": true, "description": "Seconds until the next issuance window", "schema": {"type": "integer", "minimum": 1, "maximum": 60}}}},
           "200": {
             "description": "当前已验证的正文图片。最多 20 MiB，每边最多 8192 像素，总面积最多 16,777,216 像素。",
             "headers": {
@@ -5357,6 +5697,18 @@
               }
             }
           },
+          "302": {
+            "description": "Authorized private media redirect valid for 60 seconds",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
           "400": {
             "description": "Invalid input",
             "content": {
@@ -5393,6 +5745,20 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Teacher image signature issuance limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "required": true,
+                "description": "Seconds until the next issuance window",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
                 }
               }
             }
@@ -5444,8 +5810,6 @@
           }
         ],
         "responses": {
-          "302": {"description": "Authorized private media redirect valid for 60 seconds", "headers": {"Location": {"required": true, "schema": {"type": "string", "format": "uri"}}}},
-          "429": {"description": "Teacher image signature issuance limit exceeded", "headers": {"Retry-After": {"required": true, "description": "Seconds until the next issuance window", "schema": {"type": "integer", "minimum": 1, "maximum": 60}}}},
           "200": {
             "description": "当前已验证的正文图片。最多 20 MiB，每边最多 8192 像素，总面积最多 16,777,216 像素。",
             "headers": {
@@ -5492,6 +5856,18 @@
               }
             }
           },
+          "302": {
+            "description": "Authorized private media redirect valid for 60 seconds",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
           "400": {
             "description": "Invalid input"
           },
@@ -5503,6 +5879,20 @@
           },
           "404": {
             "description": "教师或正文图片已不可见，或图片摘要不在当前可见正文中。"
+          },
+          "429": {
+            "description": "Teacher image signature issuance limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "required": true,
+                "description": "Seconds until the next issuance window",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
+                }
+              }
+            }
           },
           "503": {
             "description": "Required dependency unavailable"
@@ -6648,8 +7038,6 @@
           }
         ],
         "responses": {
-          "302": {"description": "Authorized private media redirect valid for 60 seconds", "headers": {"Location": {"required": true, "schema": {"type": "string", "format": "uri"}}}},
-          "429": {"description": "Teacher image signature issuance limit exceeded", "headers": {"Retry-After": {"required": true, "description": "Seconds until the next issuance window", "schema": {"type": "integer", "minimum": 1, "maximum": 60}}}},
           "200": {
             "description": "重新编码并去除来源元数据的申请头像。",
             "headers": {
@@ -6679,6 +7067,18 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Authorized private media redirect valid for 60 seconds",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
                 }
               }
             }
@@ -6723,6 +7123,20 @@
               }
             }
           },
+          "429": {
+            "description": "Teacher image signature issuance limit exceeded",
+            "headers": {
+              "Retry-After": {
+                "required": true,
+                "description": "Seconds until the next issuance window",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
+                }
+              }
+            }
+          },
           "503": {
             "description": "unavailable。必要的认证、目录、审计或通知依赖暂不可用。",
             "content": {
@@ -6762,7 +7176,11 @@
         "nullable": true,
         "additionalProperties": false,
         "properties": {
-          "address_id": {"type": "string", "readOnly": true, "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"},
+          "address_id": {
+            "type": "string",
+            "readOnly": true,
+            "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"
+          },
           "id": {
             "type": "string"
           },
@@ -6933,7 +7351,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "address_id": {"type": "string", "readOnly": true, "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"},
+          "address_id": {
+            "type": "string",
+            "readOnly": true,
+            "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"
+          },
           "id": {
             "type": "string"
           },
@@ -7553,7 +7975,11 @@
           "name"
         ],
         "properties": {
-          "address_id": {"type": "string", "readOnly": true, "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"},
+          "address_id": {
+            "type": "string",
+            "readOnly": true,
+            "description": "当前目录地址。课程通常使用公开课程号。教师和没有可用课程号的课程使用随机分配的不透明地址。"
+          },
           "id": {
             "type": "string"
           },
@@ -7829,7 +8255,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "avatar_url": {"type": "string", "pattern": "^/api/v1/catalog/objects/[A-Za-z0-9_.:-]+/teacher-homepage/photos/[0-9a-f]{64}/thumbnail$", "description": "教师当前可展示照片的缩略图地址。其他情况省略。"},
+          "avatar_url": {
+            "type": "string",
+            "pattern": "^/api/v1/catalog/objects/[A-Za-z0-9_.:-]+/teacher-homepage/photos/[0-9a-f]{64}/thumbnail$",
+            "description": "教师当前可展示照片的缩略图地址。其他情况省略。"
+          },
           "object": {
             "$ref": "#/components/schemas/Object"
           },
@@ -8781,76 +9211,151 @@
       "CategoryAlias": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["from", "to"],
+        "required": [
+          "from",
+          "to"
+        ],
         "properties": {
-          "from": { "type": "string", "minLength": 1, "maxLength": 256 },
-          "to": { "type": "string", "minLength": 1, "maxLength": 256 },
-          "retire_source": { "type": "boolean", "description": "Retire source IDs from the published directory without redirecting them to the target." }
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "retire_source": {
+            "type": "boolean",
+            "description": "Retire source IDs from the published directory without redirecting them to the target."
+          }
         }
       },
       "SportsProject": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["key", "name", "source_codes"],
+        "required": [
+          "key",
+          "name",
+          "source_codes"
+        ],
         "properties": {
-          "key": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
           "source_codes": {
             "type": "array",
             "minItems": 1,
             "maxItems": 256,
-            "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
           }
         }
       },
       "SportsDirectoryPolicy": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["category_name", "projects"],
+        "required": [
+          "category_name",
+          "projects"
+        ],
         "properties": {
-          "category_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "category_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
           "course_names": {
             "type": "array",
             "maxItems": 256,
-            "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
           },
           "projects": {
             "type": "array",
             "maxItems": 256,
-            "items": { "$ref": "#/components/schemas/SportsProject" }
+            "items": {
+              "$ref": "#/components/schemas/SportsProject"
+            }
           }
         }
       },
       "DirectoryPolicy": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["cutoff_year", "cutoff_season"],
+        "required": [
+          "cutoff_year",
+          "cutoff_season"
+        ],
         "properties": {
-          "cutoff_year": { "type": "integer", "minimum": 1900, "maximum": 2200 },
-          "cutoff_season": { "type": "string", "enum": ["spring", "summer", "autumn"] },
+          "cutoff_year": {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2200
+          },
+          "cutoff_season": {
+            "type": "string",
+            "enum": [
+              "spring",
+              "summer",
+              "autumn"
+            ]
+          },
           "excluded_course_names": {
             "type": "array",
             "maxItems": 256,
-            "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
           },
           "excluded_category_names": {
             "type": "array",
             "maxItems": 256,
-            "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
           },
           "hidden_category_names": {
             "description": "Category filters omitted from this school directory. Courses and their source classifications remain available.",
             "type": "array",
             "maxItems": 256,
-            "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
           },
           "category_aliases": {
             "type": "array",
             "maxItems": 256,
-            "items": { "$ref": "#/components/schemas/CategoryAlias" }
+            "items": {
+              "$ref": "#/components/schemas/CategoryAlias"
+            }
           },
           "sports": {
-            "allOf": [{ "$ref": "#/components/schemas/SportsDirectoryPolicy" }],
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SportsDirectoryPolicy"
+              }
+            ],
             "nullable": true
           }
         }
@@ -8881,44 +9386,150 @@
           "built_at"
         ],
         "properties": {
-          "excluded_courses": { "type": "integer", "format": "int64", "minimum": 0 },
-          "sports_projects": { "type": "integer", "format": "int64", "minimum": 0 },
-          "sports_source_courses": { "type": "integer", "format": "int64", "minimum": 0 },
-          "sports_classes": { "type": "integer", "format": "int64", "minimum": 0 },
-          "unresolved_sports_classes": { "type": "integer", "format": "int64", "minimum": 0 },
+          "excluded_courses": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sports_projects": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sports_source_courses": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sports_classes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unresolved_sports_classes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "sports_unresolved_reasons": {
             "type": "object",
-            "additionalProperties": { "type": "integer", "format": "int64", "minimum": 0 }
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           },
-          "version": { "type": "integer", "format": "int64" },
-          "policy": { "$ref": "#/components/schemas/DirectoryPolicy" },
-          "objects": { "type": "integer", "format": "int64", "minimum": 0 },
-          "courses": { "type": "integer", "format": "int64", "minimum": 0 },
-          "teachers": { "type": "integer", "format": "int64", "minimum": 0 },
-          "variants": { "type": "integer", "format": "int64", "minimum": 0 },
-          "relations": { "type": "integer", "format": "int64", "minimum": 0 },
-          "teaching_history": { "type": "integer", "format": "int64", "minimum": 0 },
-          "summaries": { "type": "integer", "format": "int64", "minimum": 0 },
-          "documents": { "type": "integer", "format": "int64", "minimum": 0 },
-          "aliases": { "type": "integer", "format": "int64", "minimum": 0 },
-          "selections": { "type": "integer", "format": "int64", "minimum": 0 },
-          "rows": { "type": "integer", "format": "int64", "minimum": 0 },
-          "options": { "type": "integer", "format": "int64", "minimum": 0 },
-          "invalid_terms": { "type": "integer", "format": "int64", "minimum": 0 },
-          "bytes": { "type": "integer", "format": "int64", "minimum": 0 },
-          "storage_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
-          "duration_ms": { "type": "integer", "format": "int64", "minimum": 0 },
-          "marks": { "$ref": "#/components/schemas/TeacherMarkCounts" },
-          "built_at": { "type": "string", "format": "date-time" }
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/DirectoryPolicy"
+          },
+          "objects": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "courses": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "teachers": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "variants": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "relations": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "teaching_history": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "summaries": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "documents": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "aliases": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "selections": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "options": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "invalid_terms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "storage_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "marks": {
+            "$ref": "#/components/schemas/TeacherMarkCounts"
+          },
+          "built_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "ProjectionFailure": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["reason", "failed_at"],
+        "required": [
+          "reason",
+          "failed_at"
+        ],
         "properties": {
-          "reason": { "type": "string" },
-          "failed_at": { "type": "string", "format": "date-time" }
+          "reason": {
+            "type": "string"
+          },
+          "failed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "ProjectionRebuildRun": {
@@ -8937,23 +9548,61 @@
           "failure_reason"
         ],
         "properties": {
-          "id": { "type": "string" },
-          "school_id": { "type": "string" },
+          "id": {
+            "type": "string"
+          },
+          "school_id": {
+            "type": "string"
+          },
           "status": {
             "type": "string",
-            "enum": ["queued", "running", "succeeded", "failed", "timed_out"]
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "timed_out"
+            ]
           },
           "policy": {
-            "allOf": [{ "$ref": "#/components/schemas/DirectoryPolicy" }],
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryPolicy"
+              }
+            ],
             "nullable": true
           },
-          "requested_at": { "type": "string", "format": "date-time" },
-          "started_at": { "type": "string", "format": "date-time", "nullable": true },
-          "finished_at": { "type": "string", "format": "date-time", "nullable": true },
-          "deadline_at": { "type": "string", "format": "date-time" },
-          "duration_ms": { "type": "integer", "format": "int64", "minimum": 0 },
-          "version": { "type": "integer", "format": "int64", "nullable": true },
-          "failure_reason": { "type": "string" }
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "deadline_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "failure_reason": {
+            "type": "string"
+          }
         }
       },
       "DirectoryProjectionRebuildInput": {
@@ -8962,7 +9611,11 @@
         "properties": {
           "policy": {
             "description": "提交要随目录重建发布的完整规则。省略时沿用已发布规则。新规则随重建成功的版本生效，并在进程重启后持续有效。",
-            "allOf": [{ "$ref": "#/components/schemas/DirectoryPolicy" }],
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryPolicy"
+              }
+            ],
             "nullable": true
           }
         }
@@ -8981,21 +9634,47 @@
         ],
         "properties": {
           "published": {
-            "allOf": [{ "$ref": "#/components/schemas/ProjectionReport" }],
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectionReport"
+              }
+            ],
             "nullable": true
           },
           "latest_failure": {
-            "allOf": [{ "$ref": "#/components/schemas/ProjectionFailure" }],
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectionFailure"
+              }
+            ],
             "nullable": true
           },
           "latest_run": {
-            "allOf": [{ "$ref": "#/components/schemas/ProjectionRebuildRun" }],
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectionRebuildRun"
+              }
+            ],
             "nullable": true
           },
-          "source_revision": { "type": "integer", "format": "int64", "minimum": 0 },
-          "published_revision": { "type": "integer", "format": "int64", "minimum": 0 },
-          "source_revision_lag": { "type": "integer", "format": "int64", "minimum": 0 },
-          "pending_rebuild": { "type": "boolean" }
+          "source_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "published_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source_revision_lag": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pending_rebuild": {
+            "type": "boolean"
+          }
         }
       },
       "TeacherHomepageField": {

@@ -219,43 +219,54 @@ func (s *Service) ExecuteDirectoryRebuild(ctx context.Context, p Principal, scho
 	buildCtx, cancel := context.WithTimeout(ctx, min(10*time.Minute, claimed.DeadlineAt.Sub(s.now())))
 	defer cancel()
 	var finished ProjectionRebuildRun
-	buildErr := s.Repo.Transaction(buildCtx, func(t Transaction) error {
-		port, ok := t.(DirectoryProjectionTransaction)
-		if !ok {
-			return ErrUnavailable
+	var buildErr error
+	if s.Policies != nil {
+		year, season, orderKey, pErr := s.StartTermCutoff(buildCtx, school)
+		if pErr != nil {
+			buildErr = pErr
+		} else {
+			buildCtx = WithFirstTermCutoff(buildCtx, year, season, orderKey)
 		}
-		adminPort, err := projectionAdminPort(t)
-		if err != nil {
-			return err
-		}
-		pendingAt, err := adminPort.PendingProjectionUpdatedAt(school)
-		if err != nil {
-			return err
-		}
-		report, err := port.RebuildDirectory(school, claimed.Policy, s.now())
-		if err != nil {
-			return err
-		}
-		if pendingAt != nil {
-			if err := adminPort.ClearPendingProjection(school, *pendingAt); err != nil {
+	}
+	if buildErr == nil {
+		buildErr = s.Repo.Transaction(buildCtx, func(t Transaction) error {
+			port, ok := t.(DirectoryProjectionTransaction)
+			if !ok {
+				return ErrUnavailable
+			}
+			adminPort, err := projectionAdminPort(t)
+			if err != nil {
 				return err
 			}
-		}
-		if err := t.Event(Event{
-			ID:       "directory-projection:" + digest([]any{school, report.Version}),
-			Subject:  "school/" + school,
-			Type:     "catalog.directory.rebuilt.v1",
-			SchoolID: school,
-			Actor:    p.Subject,
-			Result:   "success",
-			Revision: report.Version,
-			Time:     s.now(),
-		}); err != nil {
+			pendingAt, err := adminPort.PendingProjectionUpdatedAt(school)
+			if err != nil {
+				return err
+			}
+			report, err := port.RebuildDirectory(school, claimed.Policy, s.now())
+			if err != nil {
+				return err
+			}
+			if pendingAt != nil {
+				if err := adminPort.ClearPendingProjection(school, *pendingAt); err != nil {
+					return err
+				}
+			}
+			if err := t.Event(Event{
+				ID:       "directory-projection:" + digest([]any{school, report.Version}),
+				Subject:  "school/" + school,
+				Type:     "catalog.directory.rebuilt.v1",
+				SchoolID: school,
+				Actor:    p.Subject,
+				Result:   "success",
+				Revision: report.Version,
+				Time:     s.now(),
+			}); err != nil {
+				return err
+			}
+			finished, err = adminPort.FinishDirectoryRebuild(claimed.ID, &report.Version, "", p.Subject, s.now())
 			return err
-		}
-		finished, err = adminPort.FinishDirectoryRebuild(claimed.ID, &report.Version, "", p.Subject, s.now())
-		return err
-	})
+		})
+	}
 	if buildErr == nil {
 		return &finished, nil
 	}
@@ -294,6 +305,13 @@ func (s *Service) FlushPendingProjection(ctx context.Context, p Principal, schoo
 	}
 	if !ValidID(school) {
 		return nil, ErrInput
+	}
+	if s.Policies != nil {
+		year, season, orderKey, err := s.StartTermCutoff(ctx, school)
+		if err != nil {
+			return nil, err
+		}
+		ctx = WithFirstTermCutoff(ctx, year, season, orderKey)
 	}
 	var out *ProjectionReport
 	buildCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)

@@ -89,7 +89,7 @@ func (t *transaction) projectedList(f c.Filter) ([]c.Object, error) {
 	}
 	order := "o.id"
 	if f.Kind == "term" {
-		where = append(where, "o.term_key>="+bind(c.FirstTermOrderKey()))
+		where = append(where, "o.term_key>="+bind(c.FirstTermOrderKeyFor(t.ctx)))
 		order = "o.term_key DESC,o.id"
 	}
 	if f.Kind == "department" {
@@ -113,7 +113,7 @@ func (t *transaction) projectedList(f c.Filter) ([]c.Object, error) {
 		}
 	}
 	if f.CourseID != "" && (f.Kind == "term" || f.Kind == "teacher") {
-		conditions = append(conditions, "v.offering_id<>''", "v.term_key>="+bind(c.FirstTermOrderKey()))
+		conditions = append(conditions, "v.offering_id<>''", "v.term_key>="+bind(c.FirstTermOrderKeyFor(t.ctx)))
 	}
 	for _, field := range []struct{ column, value string }{{"department_id", f.DepartmentID}, {"category_id", f.CategoryID}, {"nature_id", f.NatureID}} {
 		if field.value != "" {

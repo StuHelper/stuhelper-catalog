@@ -2014,7 +2014,10 @@ export interface operations {
                 /** @description 普通目录不返回停用对象，传 true 返回 400 invalid_input；管理端使用 /catalog/admin/objects。 */
                 include_inactive?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Strong ETag validator returned by a previous 200 response. */
+                "If-None-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2023,11 +2026,30 @@ export interface operations {
             /** @description Success */
             200: {
                 headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Page"];
                 };
+            };
+            /** @description Not Modified — current authorized representation matches If-None-Match. */
+            304: {
+                headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid input */
             400: {
@@ -2091,7 +2113,10 @@ export interface operations {
                 /** @description 设为 true 且官网姓名和资料可展示时返回 teacher_homepage。缺失、false 或姓名未获准展示时省略该字段。独立教师主页接口支持逐字段隐藏。 */
                 include_teacher_homepage?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Strong ETag validator returned by a previous 200 response. */
+                "If-None-Match"?: string;
+            };
             path: {
                 id: string;
             };
@@ -2102,11 +2127,30 @@ export interface operations {
             /** @description Success */
             200: {
                 headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Object"];
                 };
+            };
+            /** @description Not Modified — current authorized representation matches If-None-Match. */
+            304: {
+                headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid input */
             400: {
@@ -2416,7 +2460,10 @@ export interface operations {
                 /** @description Comma-separated public object IDs, at most 100. Missing objects are reported without failing the full batch. */
                 ids: string;
             };
-            header?: never;
+            header?: {
+                /** @description Strong ETag validator returned by a previous 200 response. */
+                "If-None-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2425,11 +2472,30 @@ export interface operations {
             /** @description Success */
             200: {
                 headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Lookup"];
                 };
+            };
+            /** @description Not Modified — current authorized representation matches If-None-Match. */
+            304: {
+                headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid input */
             400: {
@@ -2493,7 +2559,10 @@ export interface operations {
                 /** @description 设为 true 且官网姓名和资料可展示时返回 teacher_homepage。缺失、false 或姓名未获准展示时省略该字段。独立教师主页接口支持逐字段隐藏。 */
                 include_teacher_homepage?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Strong ETag validator returned by a previous 200 response. */
+                "If-None-Match"?: string;
+            };
             path: {
                 id: string;
             };
@@ -2504,11 +2573,30 @@ export interface operations {
             /** @description Success */
             200: {
                 headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["PublicSummary"];
                 };
+            };
+            /** @description Not Modified — current authorized representation matches If-None-Match. */
+            304: {
+                headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid input */
             400: {
@@ -3945,7 +4033,10 @@ export interface operations {
                 after?: string;
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Strong ETag validator returned by a previous 200 response. */
+                "If-None-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3954,11 +4045,30 @@ export interface operations {
             /** @description Success */
             200: {
                 headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["DirectoryPage"];
                 };
+            };
+            /** @description Not Modified — current authorized representation matches If-None-Match. */
+            304: {
+                headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid input */
             400: {
@@ -4320,7 +4430,10 @@ export interface operations {
                 kind: "course" | "teacher";
                 school_id?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Strong ETag validator returned by a previous 200 response. */
+                "If-None-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4329,11 +4442,30 @@ export interface operations {
             /** @description Success */
             200: {
                 headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["FilterOptions"];
                 };
+            };
+            /** @description Not Modified — current authorized representation matches If-None-Match. */
+            304: {
+                headers: {
+                    /** @description Private conditional revalidation directive (private, no-cache) or no-store when uncacheable. */
+                    "Cache-Control"?: string;
+                    /** @description Strong entity tag for the current authorized representation. */
+                    ETag?: string;
+                    /** @description Headers that vary the representation. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid input */
             400: {

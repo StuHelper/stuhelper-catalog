@@ -24,9 +24,11 @@ var errPublicReference = errors.New("invalid public catalog reference")
 // Codec keeps the durable import IDs inside the application. Tokens are stable
 // for the life of the deployment's purpose-specific key.
 type Codec struct {
-	identityKey []byte
-	cursor      cipher.AEAD
-	issued      IssuedReferences
+	identityKey    []byte
+	cursorNonceKey []byte
+	etagKey        []byte
+	cursor         cipher.AEAD
+	issued         IssuedReferences
 }
 
 func New(key []byte) (*Codec, error) {
@@ -37,11 +39,24 @@ func New(key []byte) (*Codec, error) {
 	if err != nil {
 		return nil, err
 	}
-	cursor, err := cipher.NewGCMWithRandomNonce(block)
+	cursor, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
 	}
-	return &Codec{identityKey: deriveKey(key, "catalog public identifier v1"), cursor: cursor}, nil
+	return &Codec{
+		identityKey:    deriveKey(key, "catalog public identifier v1"),
+		cursorNonceKey: deriveKey(key, "catalog public cursor nonce v1"),
+		etagKey:        deriveKey(key, "catalog public etag v1"),
+		cursor:         cursor,
+	}, nil
+}
+
+func (c *Codec) etagRevision(scope, upstreamETag string) string {
+	mac := hmac.New(sha256.New, c.etagKey)
+	_, _ = mac.Write([]byte(scope))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(upstreamETag))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 func deriveKey(key []byte, label string) []byte {
@@ -162,7 +177,12 @@ func (c *Codec) externalCursor(scope, value string) string {
 	if value == "" {
 		return value
 	}
-	return cursorPrefix + base64.RawURLEncoding.EncodeToString(c.cursor.Seal(nil, nil, []byte(value), []byte(scope)))
+	mac := hmac.New(sha256.New, c.cursorNonceKey)
+	_, _ = mac.Write([]byte(scope))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(value))
+	nonce := mac.Sum(nil)[:c.cursor.NonceSize()]
+	return cursorPrefix + base64.RawURLEncoding.EncodeToString(c.cursor.Seal(nonce, nonce, []byte(value), []byte(scope)))
 }
 
 func (c *Codec) internalCursor(scope, value string) (string, error) {
@@ -177,7 +197,11 @@ func (c *Codec) internalCursor(scope, value string) (string, error) {
 	if err != nil {
 		return "", errPublicReference
 	}
-	plain, err := c.cursor.Open(nil, nil, sealed, []byte(scope))
+	nonceSize := c.cursor.NonceSize()
+	if len(sealed) < nonceSize+c.cursor.Overhead() {
+		return "", errPublicReference
+	}
+	plain, err := c.cursor.Open(nil, sealed[:nonceSize], sealed[nonceSize:], []byte(scope))
 	if err != nil {
 		return "", errPublicReference
 	}

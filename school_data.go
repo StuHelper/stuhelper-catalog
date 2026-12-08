@@ -43,13 +43,18 @@ func withPreparedSchoolData[T any](s *Service, ctx context.Context, p Principal,
 		return zero, ErrForbidden
 	}
 	checkPublic := func(ctx context.Context, scope SchoolDataScope) error {
+		_, _, floor, err := s.StartTermCutoff(ctx, scope.SchoolID)
+		if err != nil {
+			return err
+		}
+		ctx = WithFirstTermOrderKey(ctx, floor)
 		if term != "" {
 			if !ValidID(term) {
 				return ErrInput
 			}
 			if err := s.Repo.Transaction(ctx, func(tx Transaction) error {
 				order, err := tx.SchoolTermOrder(scope.SchoolID, term)
-				if errors.Is(err, ErrNotFound) || err == nil && (order < FirstTermOrderKey() || order > scope.ThroughTermOrderKey) {
+				if errors.Is(err, ErrNotFound) || err == nil && (order < floor || order > scope.ThroughTermOrderKey) {
 					return ErrForbidden
 				}
 				return err
@@ -63,13 +68,20 @@ func withPreparedSchoolData[T any](s *Service, ctx context.Context, p Principal,
 		return nil
 	}
 	readPersonal := func(ctx context.Context, scope SchoolDataScope) error {
-		var err error
-		result, err = read(context.WithValue(ctx, schoolDataScopeKey{}, scope.ThroughTermOrderKey), scope.SchoolID)
+		_, _, floor, err := s.StartTermCutoff(ctx, scope.SchoolID)
+		if err != nil {
+			return err
+		}
+		result, err = read(WithFirstTermOrderKey(context.WithValue(ctx, schoolDataScopeKey{}, scope.ThroughTermOrderKey), floor), scope.SchoolID)
 		return err
 	}
 	var pending SchoolDataScope
 	err := s.SchoolDataAccess.WithSchoolData(ctx, p.Subject, func(authorized context.Context, scope SchoolDataScope) error {
-		if !ValidID(scope.SchoolID) || school != "" && school != scope.SchoolID || scope.ThroughTermOrderKey < FirstTermOrderKey() || scope.ThroughTermOrderKey > 22003 || scope.ThroughTermOrderKey%10 < 1 || scope.ThroughTermOrderKey%10 > 3 {
+		_, _, floor, err := s.StartTermCutoff(authorized, scope.SchoolID)
+		if err != nil {
+			return err
+		}
+		if !ValidID(scope.SchoolID) || school != "" && school != scope.SchoolID || scope.ThroughTermOrderKey < floor || scope.ThroughTermOrderKey > 22003 || scope.ThroughTermOrderKey%10 < 1 || scope.ThroughTermOrderKey%10 > 3 {
 			return ErrForbidden
 		}
 		if scope.Fence != "" && (term != "" || prepare != nil) {

@@ -3,6 +3,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	catalog "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-platform/transport"
 )
 
 type Authenticate func(*http.Request) (catalog.Principal, error)
@@ -46,8 +49,9 @@ func (h Handler) Routes() http.Handler {
 		if !ok {
 			return
 		}
-		v, e := h.Service.ReadLookup(r.Context(), p, strings.Split(r.URL.Query().Get("ids"), ","))
-		respond(w, v, e)
+		var school string
+		v, e := h.Service.ReadLookup(catalog.WithResolvedSchool(r.Context(), &school), p, strings.Split(r.URL.Query().Get("ids"), ","))
+		respondConditional(w, r, "catalog/objects/lookup:"+p.Subject+":"+school+":"+r.URL.RawQuery, v, e)
 	})
 	m.HandleFunc("GET /api/v1/catalog/objects/{id}/summary", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -65,8 +69,9 @@ func (h Handler) Routes() http.Handler {
 			respond(w, v, e)
 			return
 		}
-		v, e := h.Service.ReadSummary(r.Context(), p, r.PathValue("id"))
-		respond(w, v, e)
+		var school string
+		v, e := h.Service.ReadSummary(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
+		respondConditional(w, r, "catalog/objects/summary:"+p.Subject+":"+school+":"+r.PathValue("id"), v, e)
 	})
 	m.HandleFunc("GET /api/v1/catalog/objects/{id}", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -84,8 +89,9 @@ func (h Handler) Routes() http.Handler {
 			respond(w, v, e)
 			return
 		}
-		v, e := h.Service.Read(r.Context(), p, r.PathValue("id"))
-		respond(w, v, e)
+		var school string
+		v, e := h.Service.Read(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
+		respondConditional(w, r, "catalog/objects/detail:"+p.Subject+":"+school+":"+r.PathValue("id"), v, e)
 	})
 	m.HandleFunc("POST /api/v1/catalog/imports", h.importData)
 	m.HandleFunc("PATCH /api/v1/catalog/objects/{id}", h.correct)
@@ -129,6 +135,25 @@ func maintenanceWriteRoute(r *http.Request) bool {
 		return false
 	}
 }
+func respondConditional(w http.ResponseWriter, r *http.Request, scopeVary string, v any, e error) {
+	if e != nil {
+		respond(w, nil, e)
+		return
+	}
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		respond(w, nil, catalog.ErrUnavailable)
+		return
+	}
+	sum := sha256.Sum256(encoded)
+	transport.RespondConditionalJSON(w, r, transport.ConditionalOptions{
+		ScopeVary:    scopeVary,
+		ETagRevision: hex.EncodeToString(sum[:16]),
+		Public:       false,
+		ComputeBody:  func() (any, error) { return v, nil },
+	})
+}
+
 func respond(w http.ResponseWriter, v any, e error) {
 	w.Header().Set("Content-Type", "application/json")
 	if e != nil {
@@ -248,8 +273,9 @@ func (h Handler) list(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, catalog.ErrInput)
 		return
 	}
-	v, e := h.Service.ReadList(r.Context(), p, filter)
-	respond(w, v, e)
+	var school string
+	v, e := h.Service.ReadList(catalog.WithResolvedSchool(r.Context(), &school), p, filter)
+	respondConditional(w, r, "catalog/objects:"+p.Subject+":"+school+":"+r.URL.RawQuery, v, e)
 }
 func (h Handler) importData(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.principal(w, r)

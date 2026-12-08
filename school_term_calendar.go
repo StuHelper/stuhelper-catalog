@@ -18,9 +18,13 @@ func (s *Service) SchoolTermAt(ctx context.Context, school string, at time.Time)
 	if !ValidID(school) || at.IsZero() {
 		return TermOrder{}, ErrInput
 	}
+	_, _, floor, err := s.StartTermCutoff(ctx, school)
+	if err != nil {
+		return TermOrder{}, err
+	}
 	const maxTerms = 1000
 	var periods []SchoolTermPeriod
-	err := s.Repo.Transaction(ctx, func(t Transaction) error {
+	err = s.Repo.Transaction(WithFirstTermOrderKey(ctx, floor), func(t Transaction) error {
 		var err error
 		periods, err = t.SchoolTermPeriods(school, maxTerms+1)
 		return err

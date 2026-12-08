@@ -219,6 +219,44 @@ func (r *Repository) recordProjectionFailure(school string, err error) {
 	}
 }
 
+type storedHeadPolicy struct {
+	c.DirectoryPolicy
+	CutoffExplicit  *bool `json:"_cutoff_explicit,omitempty"`
+	EffectiveCutoff int   `json:"_effective_cutoff,omitempty"`
+}
+
+func decodeHeadPolicy(raw []byte) (policy c.DirectoryPolicy, cutoffExplicit bool, effectiveCutoff int, err error) {
+	var stored storedHeadPolicy
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return c.DirectoryPolicy{}, false, 0, err
+	}
+	explicit := true
+	if stored.CutoffExplicit != nil {
+		explicit = *stored.CutoffExplicit
+	}
+	return stored.DirectoryPolicy, explicit, stored.EffectiveCutoff, nil
+}
+
+func encodeHeadPolicy(policy c.DirectoryPolicy, cutoffExplicit bool, effectiveCutoff int) ([]byte, error) {
+	return json.Marshal(storedHeadPolicy{
+		DirectoryPolicy: policy,
+		CutoffExplicit:  &cutoffExplicit,
+		EffectiveCutoff: effectiveCutoff,
+	})
+}
+
+func (t *transaction) resolveEffectiveProjectionCutoff(policy c.DirectoryPolicy, cutoffExplicit bool) int {
+	displayCutoff := c.TermOrderKey(policy.CutoffYear, policy.CutoffSeason)
+	_, _, schoolCutoff, hasSchool := c.FirstTermCutoffFor(t.ctx)
+	if !cutoffExplicit && hasSchool {
+		return schoolCutoff
+	}
+	if hasSchool && schoolCutoff > displayCutoff {
+		return schoolCutoff
+	}
+	return displayCutoff
+}
+
 func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy, at time.Time) (out c.ProjectionReport, err error) {
 	started := time.Now()
 	t.projectionAttempt = school
@@ -242,14 +280,34 @@ func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy,
 		return out, err
 	}
 	out.Policy = c.DefaultDirectoryPolicy()
+	cutoffExplicit := policy != nil
 	if policy == nil {
 		var raw []byte
 		e := t.tx.QueryRowContext(t.ctx, `SELECT policy FROM catalog.projection_heads WHERE school_id=$1`, school).Scan(&raw)
 		if e == nil {
-			if json.Unmarshal(raw, &out.Policy) != nil {
+			var decoded c.DirectoryPolicy
+			var wasExplicit bool
+			var prevEffective int
+			decoded, wasExplicit, prevEffective, e = decodeHeadPolicy(raw)
+			if e != nil {
 				return out, c.ErrUnavailable
 			}
-		} else if !errors.Is(safe(e), c.ErrNotFound) {
+			out.Policy = decoded
+			cutoffExplicit = wasExplicit
+			year, season, _, hasSchool := c.FirstTermCutoffFor(t.ctx)
+			if !cutoffExplicit && hasSchool {
+				out.Policy.CutoffYear = year
+				out.Policy.CutoffSeason = season
+			} else if !hasSchool && prevEffective > 0 {
+				t.projectionEffectiveCutoff = max(prevEffective, c.TermOrderKey(out.Policy.CutoffYear, out.Policy.CutoffSeason))
+			}
+		} else if errors.Is(safe(e), c.ErrNotFound) {
+			cutoffExplicit = false
+			if year, season, _, explicit := c.FirstTermCutoffFor(t.ctx); explicit {
+				out.Policy.CutoffYear = year
+				out.Policy.CutoffSeason = season
+			}
+		} else {
 			return out, safe(e)
 		}
 	} else {
@@ -257,6 +315,10 @@ func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy,
 	}
 	if !out.Policy.Valid() {
 		return out, c.ErrInput
+	}
+	t.projectionCutoffExplicit = cutoffExplicit
+	if t.projectionEffectiveCutoff == 0 {
+		t.projectionEffectiveCutoff = t.resolveEffectiveProjectionCutoff(out.Policy, cutoffExplicit)
 	}
 	if err = t.newProjectionGeneration(school, &out, at, nil, 0); err != nil {
 		return out, err
@@ -298,12 +360,19 @@ func (t *transaction) newProjectionGeneration(school string, out *c.ProjectionRe
 	if err = t.tx.QueryRowContext(t.ctx, `SELECT GREATEST($1::bigint,COALESCE(max(version),0)+1) FROM catalog.projection_generations`, at.UnixMilli()).Scan(&out.Version); err != nil {
 		return safe(err)
 	}
-	raw, _ := json.Marshal(out.Policy)
+	raw, _ := encodeHeadPolicy(out.Policy, t.projectionCutoffExplicit, t.effectiveProjectionCutoff(out.Policy))
 	if _, err = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.projection_generations(version,school_id,policy,source_revision,built_at,format_version,build_step,build_base)
  SELECT $1,$2,$3::jsonb,revision,$4,$5,$6,$7 FROM catalog.directory_revision WHERE singleton`, out.Version, school, string(raw), at, projectionFormat, step, base); err != nil {
 		return safe(err)
 	}
 	return nil
+}
+
+func (t *transaction) effectiveProjectionCutoff(policy c.DirectoryPolicy) int {
+	if t.projectionEffectiveCutoff > 0 {
+		return t.projectionEffectiveCutoff
+	}
+	return t.resolveEffectiveProjectionCutoff(policy, true)
 }
 
 func (t *transaction) buildProjectionStep(school string, out *c.ProjectionReport, index int) (err error) {
@@ -317,7 +386,7 @@ func (t *transaction) buildProjectionStep(school string, out *c.ProjectionReport
 	if strings.HasPrefix(step, "WITH ") {
 		step = "," + strings.TrimPrefix(step, "WITH ")
 	}
-	if _, e := t.tx.ExecContext(t.ctx, prefix+step, school, out.Version, c.TermOrderKey(out.Policy.CutoffYear, out.Policy.CutoffSeason)); e != nil {
+	if _, e := t.tx.ExecContext(t.ctx, prefix+step, school, out.Version, t.effectiveProjectionCutoff(out.Policy)); e != nil {
 		slog.ErrorContext(t.ctx, "catalog projection build failed", "step", index+1, "reason", projectionErrorCode(e))
 		return safe(e)
 	}
@@ -445,7 +514,7 @@ func (t *transaction) publishProjectionChanges(school string, out *c.ProjectionR
 }
 
 func (t *transaction) publishProjectionHead(school string, out *c.ProjectionReport) (err error) {
-	raw, err := json.Marshal(out.Policy)
+	raw, err := encodeHeadPolicy(out.Policy, t.projectionCutoffExplicit, t.effectiveProjectionCutoff(out.Policy))
 	if err != nil {
 		return c.ErrInput
 	}
@@ -512,7 +581,7 @@ func (t *transaction) validateProjection(school string, out *c.ProjectionReport)
 	err = t.tx.QueryRowContext(t.ctx, `SELECT NOT EXISTS(SELECT 1 FROM catalog.projection_objects o WHERE o.version=$1 AND o.visible AND
  ((o.kind='course' AND NOT EXISTS(SELECT 1 FROM catalog.projection_variants v WHERE v.version=$1 AND v.course_id=o.id AND v.offering_id<>''))
  OR (o.kind='teacher' AND NOT(o.teaching OR o.official OR o.verified_homepage)))) AND
- NOT EXISTS(SELECT 1 FROM catalog.projection_variants v WHERE v.version=$1 AND v.offering_id<>'' AND v.term_key<$2)`, out.Version, c.TermOrderKey(out.Policy.CutoffYear, out.Policy.CutoffSeason)).Scan(&valid)
+ NOT EXISTS(SELECT 1 FROM catalog.projection_variants v WHERE v.version=$1 AND v.offering_id<>'' AND v.term_key<$2)`, out.Version, t.effectiveProjectionCutoff(out.Policy)).Scan(&valid)
 	if err != nil {
 		return safe(err)
 	}

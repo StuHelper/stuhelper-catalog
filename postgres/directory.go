@@ -106,7 +106,7 @@ func (t *transaction) List(f catalog.Filter) ([]catalog.Object, error) {
    OR (o.kind='teacher' AND EXISTS(SELECT 1 FROM catalog.objects a JOIN catalog.objects cl ON cl.id=a.class_id WHERE a.kind='assignment' AND a.teacher_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id) AND cl.term_course_id IN (SELECT $12::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$12))))
  AND ($13='' OR o.class_id IN (SELECT $13::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$13) OR o.id=$13
    OR (o.kind='teacher' AND EXISTS(SELECT 1 FROM catalog.objects a WHERE a.kind='assignment' AND a.teacher_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id) AND a.class_id IN (SELECT $13::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$13))))
- `+directoryCandidates(f)+t.teacherVisibility("o")+` ORDER BY `+order+` LIMIT $11`, f.Kind, f.SchoolID, f.After, f.Query, f.CourseID, f.DepartmentID, f.TermID, f.CategoryID, f.NatureID, f.TeacherID, f.Limit+1, f.TermCourseID, f.ClassID, f.IncludeInactive, f.IDs, catalog.FirstTermOrderKey())
+ `+directoryCandidates(f)+t.teacherVisibility("o")+` ORDER BY `+order+` LIMIT $11`, f.Kind, f.SchoolID, f.After, f.Query, f.CourseID, f.DepartmentID, f.TermID, f.CategoryID, f.NatureID, f.TeacherID, f.Limit+1, f.TermCourseID, f.ClassID, f.IncludeInactive, f.IDs, catalog.FirstTermOrderKeyFor(t.ctx))
 }
 
 func (t *transaction) Lookup(ids []string) ([]catalog.Object, error) {
@@ -211,7 +211,7 @@ func (t *transaction) Summary(object catalog.Object) (catalog.Summary, error) {
 }
 
 func (t *transaction) OwnScheduleMeetings(owner, school string, ids []string, limit, through int) ([]catalog.EnrollmentMeeting, error) {
-	return list[catalog.EnrollmentMeeting](t, ownScheduleMeetingsSQL, owner, ids, limit, school, through, catalog.FirstTermOrderKey())
+	return list[catalog.EnrollmentMeeting](t, ownScheduleMeetingsSQL, owner, ids, limit, school, through, catalog.FirstTermOrderKeyFor(t.ctx))
 }
 
 // Resolve only the requested owner's classes before joining schedule rows.

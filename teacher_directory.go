@@ -126,6 +126,13 @@ func (s *Service) RefreshTeachingDirectory(ctx context.Context, p Principal, sch
 	if !ValidID(school) {
 		return out, ErrInput
 	}
+	if s.Policies != nil {
+		year, season, orderKey, err := s.StartTermCutoff(ctx, school)
+		if err != nil {
+			return out, err
+		}
+		ctx = WithFirstTermCutoff(ctx, year, season, orderKey)
+	}
 	err := s.Repo.Transaction(ctx, func(t Transaction) error {
 		if e := t.Lock(school); e != nil {
 			return e

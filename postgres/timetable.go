@@ -27,7 +27,7 @@ func (t *transaction) SchoolTermPeriods(school string, limit int) ([]c.SchoolTer
  LEFT JOIN catalog.timetables tt ON tt.school_id=tr.school_id AND tt.term_id=tr.id
  WHERE tr.school_id=$1 AND tr.sort_key>=$3 AND tr.id=catalog.canonical(tr.id)
  AND NOT COALESCE((o.data->'object'->>'inactive')::boolean,false)
- ORDER BY tr.sort_key,tr.id LIMIT $2`, school, limit, c.FirstTermOrderKey())
+ ORDER BY tr.sort_key,tr.id LIMIT $2`, school, limit, c.FirstTermOrderKeyFor(t.ctx))
 }
 
 // PruneTimetablesBeforeStart is an offline operation for the catalog migration
@@ -50,7 +50,7 @@ func (r *Repository) PruneTimetablesBeforeStart(ctx context.Context, school stri
 	const where = `tt.school_id=$1 AND tr.school_id=tt.school_id
  AND tr.id=catalog.canonical(tt.term_id) AND tr.sort_key>0 AND tr.sort_key<$2`
 	out, err = list[string](t, `SELECT to_jsonb(tt.term_id) FROM catalog.timetables tt,
- catalog.term_orders tr WHERE `+where+` ORDER BY tt.term_id`, school, c.FirstTermOrderKey())
+ catalog.term_orders tr WHERE `+where+` ORDER BY tt.term_id`, school, c.FirstTermOrderKeyFor(t.ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func (r *Repository) PruneTimetablesBeforeStart(ctx context.Context, school stri
 			return nil, c.ErrConflict
 		}
 		result, err := tx.ExecContext(ctx, `DELETE FROM catalog.timetables tt
- USING catalog.term_orders tr WHERE `+where, school, c.FirstTermOrderKey())
+ USING catalog.term_orders tr WHERE `+where, school, c.FirstTermOrderKeyFor(ctx))
 		if err != nil {
 			return nil, safe(err)
 		}

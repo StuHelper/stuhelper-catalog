@@ -68,6 +68,14 @@ func homepageCall(t *testing.T, h http.Handler, method, path, subject, key, body
 	if out.Code != status {
 		t.Fatalf("%s %s returned %d; want %d: %s", method, path, out.Code, status, out.Body.String())
 	}
+	isConditionalCatalogRead := method == http.MethodGet && status == http.StatusOK &&
+		(strings.HasPrefix(path, "/api/v1/catalog/directory") || strings.HasPrefix(path, "/api/v1/catalog/objects?"))
+	if isConditionalCatalogRead {
+		if out.Header().Get("Cache-Control") != "private, no-cache" || out.Header().Get("ETag") == "" || out.Header().Get("Vary") == "" {
+			t.Fatalf("%s %s expected conditional private cache headers: %v", method, path, out.Header())
+		}
+		return out
+	}
 	if !strings.Contains(out.Header().Get("Cache-Control"), "no-store") {
 		t.Fatalf("%s %s may be cached: %v", method, path, out.Header())
 	}

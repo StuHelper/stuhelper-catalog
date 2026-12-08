@@ -26,6 +26,17 @@ func publicFilter(f Filter) error {
 	return nil
 }
 
+type resolvedSchoolContextKey struct{}
+
+// WithResolvedSchool attaches an output slot that receives the school ID
+// resolved by live ContentAccess during a read operation.
+func WithResolvedSchool(ctx context.Context, out *string) context.Context {
+	if out == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, resolvedSchoolContextKey{}, out)
+}
+
 func (s *Service) readScope(ctx context.Context, p Principal, requested string) (string, error) {
 	if p.Subject == "" {
 		return "", ErrUnauthenticated
@@ -41,6 +52,9 @@ func (s *Service) readScope(ctx context.Context, p Principal, requested string) 
 	}
 	if !ValidID(school) || requested != "" && requested != school {
 		return "", ErrUnavailable
+	}
+	if slot, ok := ctx.Value(resolvedSchoolContextKey{}).(*string); ok && slot != nil {
+		*slot = school
 	}
 	return school, nil
 }
@@ -61,6 +75,11 @@ func (s *Service) readPublicObject(ctx context.Context, p Principal, id string, 
 	if !ValidID(id) {
 		return ErrInput
 	}
+	_, _, floor, e := s.StartTermCutoff(ctx, school)
+	if e != nil {
+		return e
+	}
+	ctx = WithFirstTermOrderKey(ctx, floor)
 	return s.Repo.Transaction(ctx, func(t Transaction) error {
 		if port, ok := t.(TeacherRefreshTransaction); consistent && ok {
 			if err := port.BeginTeacherRefreshSnapshot(); err != nil {
@@ -71,7 +90,7 @@ func (s *Service) readPublicObject(ctx context.Context, p Principal, id string, 
 		if err != nil {
 			return err
 		}
-		if teachingDetail(object.Kind) || object.Inactive || object.Kind == "term" && object.TermOrderKey < FirstTermOrderKey() {
+		if teachingDetail(object.Kind) || object.Inactive || object.Kind == "term" && object.TermOrderKey < floor {
 			return ErrNotFound
 		}
 		if object.SchoolID != school {
@@ -96,6 +115,11 @@ func (s *Service) ReadList(ctx context.Context, p Principal, f Filter) (Page, er
 	f.SchoolID = school
 	f.IncludeInactive = false
 	f.Query = strings.TrimSpace(f.Query)
+	_, _, floor, e := s.StartTermCutoff(ctx, school)
+	if e != nil {
+		return Page{}, e
+	}
+	ctx = WithFirstTermOrderKey(ctx, floor)
 	scopeFilter := f
 	scopeFilter.After, scopeFilter.Limit = "", 0
 	scope := "catalog.objects.v1:" + digest([]any{p.Subject, scopeFilter})
@@ -123,13 +147,18 @@ func (s *Service) ReadLookup(ctx context.Context, p Principal, ids []string) (Lo
 	if e != nil {
 		return Lookup{}, e
 	}
+	_, _, floor, e := s.StartTermCutoff(ctx, school)
+	if e != nil {
+		return Lookup{}, e
+	}
+	ctx = WithFirstTermOrderKey(ctx, floor)
 	out, e := s.Lookup(ctx, ids)
 	if e != nil {
 		return Lookup{}, e
 	}
 	visible := make([]Object, 0, len(out.Items))
 	for _, item := range out.Items {
-		if teachingDetail(item.Kind) || item.Inactive || item.Kind == "term" && item.TermOrderKey < FirstTermOrderKey() {
+		if teachingDetail(item.Kind) || item.Inactive || item.Kind == "term" && item.TermOrderKey < floor {
 			out.MissingIDs = append(out.MissingIDs, item.ID)
 			continue
 		}

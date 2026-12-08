@@ -18,5 +18,5 @@ func (t *transaction) ReviewEnrollments(subject, school, course, term, after str
  WHERE catalog.canonical(value)=ANY(teacher_ids)))
  FROM owned WHERE $5='' OR term_key<(SELECT term_key FROM owned WHERE id=$5)
  OR (term_key=(SELECT term_key FROM owned WHERE id=$5) AND id>$5)
- ORDER BY term_key DESC,id LIMIT $6`, subject, school, course, term, after, limit, through, c.FirstTermOrderKey())
+ ORDER BY term_key DESC,id LIMIT $6`, subject, school, course, term, after, limit, through, c.FirstTermOrderKeyFor(t.ctx))
 }
