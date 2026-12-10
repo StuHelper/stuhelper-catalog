@@ -743,9 +743,6 @@ func (t *transaction) publishProjectionDocuments(school string, version int64, a
 		}); err != nil {
 			return safe(err)
 		}
-		if err := t.q.NotifyChannel(t.ctx, c.OutboxChannel); err != nil {
-			return safe(err)
-		}
 	}
 	return nil
 }

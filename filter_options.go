@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -264,4 +265,92 @@ func (s *Service) ReadLookupEncoded(ctx context.Context, p Principal, ids []stri
 		return v, nil, err
 	})
 	return entry.payload, err
+}
+
+func hashQueryKey(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", ErrInput
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16]), nil
+}
+
+func (s *Service) readScopedEncoded(ctx context.Context, p Principal, requestedSchool, kindTag, itemKey string, load func(context.Context, string) (any, error)) (transport.EncodedPayload, error) {
+	school, err := s.readScope(ctx, p, requestedSchool)
+	if err != nil {
+		return transport.EncodedPayload{}, err
+	}
+	_, _, cutoffKey, cutoffErr := s.StartTermCutoff(ctx, school)
+	if cutoffErr != nil {
+		return transport.EncodedPayload{}, cutoffErr
+	}
+	if versioner, ok := s.Repo.(FilterOptionsVersionReader); ok {
+		ver, verErr := versioner.FilterOptionsVersion(ctx, "course", school)
+		if verErr != nil {
+			return transport.EncodedPayload{}, verErr
+		}
+		key := fmt.Sprintf("%s:%s:%d:%s:%s", kindTag, school, cutoffKey, ver, itemKey)
+		entry, err := s.payloadCache().Get(ctx, key, func(loadCtx context.Context) (cachedReadPayload, error) {
+			v, err := load(loadCtx, school)
+			if err != nil {
+				return cachedReadPayload{}, err
+			}
+			payload, encErr := transport.EncodeJSONPayload("pending", v)
+			if encErr != nil {
+				return cachedReadPayload{}, ErrUnavailable
+			}
+			sum := sha256.Sum256(payload.RawJSON)
+			payload.ETagRevision = fmt.Sprintf("%s:%d:%s", kindTag, cutoffKey, hex.EncodeToString(sum[:16]))
+			loaded := cachedReadPayload{payload: payload}
+			afterVer, afterErr := versioner.FilterOptionsVersion(loadCtx, "course", school)
+			if afterErr != nil || afterVer != ver {
+				return cachedReadPayload{}, &staleCatalogRead{entry: loaded}
+			}
+			return loaded, nil
+		})
+		if err != nil {
+			var stale *staleCatalogRead
+			if errors.As(err, &stale) {
+				return stale.entry.payload, nil
+			}
+			return transport.EncodedPayload{}, err
+		}
+		return entry.payload, nil
+	}
+	v, err := load(ctx, school)
+	if err != nil {
+		return transport.EncodedPayload{}, err
+	}
+	payload, encErr := transport.EncodeJSONPayload("pending", v)
+	if encErr != nil {
+		return transport.EncodedPayload{}, ErrUnavailable
+	}
+	sum := sha256.Sum256(payload.RawJSON)
+	payload.ETagRevision = fmt.Sprintf("%s:%d:%s", kindTag, cutoffKey, hex.EncodeToString(sum[:16]))
+	return payload, nil
+}
+
+// ReadListEncoded serves GET /api/v1/catalog/objects via live authorization,
+// school revision key, and L3 EncodedPayload cache.
+func (s *Service) ReadListEncoded(ctx context.Context, p Principal, f Filter) (transport.EncodedPayload, error) {
+	itemKey, err := hashQueryKey(f)
+	if err != nil {
+		return transport.EncodedPayload{}, err
+	}
+	return s.readScopedEncoded(ctx, p, f.SchoolID, "lst", itemKey, func(loadCtx context.Context, _ string) (any, error) {
+		return s.ReadList(loadCtx, p, f)
+	})
+}
+
+// ReadDirectoryEncoded serves GET /api/v1/catalog/directory via live authorization,
+// school revision key, and L3 EncodedPayload cache.
+func (s *Service) ReadDirectoryEncoded(ctx context.Context, p Principal, q DirectoryQuery) (transport.EncodedPayload, error) {
+	itemKey, err := hashQueryKey(q)
+	if err != nil {
+		return transport.EncodedPayload{}, err
+	}
+	return s.readScopedEncoded(ctx, p, q.SchoolID, "dir", itemKey, func(loadCtx context.Context, _ string) (any, error) {
+		return s.ReadDirectory(loadCtx, p, q)
+	})
 }

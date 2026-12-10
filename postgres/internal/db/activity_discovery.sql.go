@@ -83,35 +83,6 @@ func (q *Queries) ClaimDiscoveryRetirements(ctx context.Context, dollar_1 int32)
 	return items, nil
 }
 
-const confirmOutboxByEnvelopeID = `-- name: ConfirmOutboxByEnvelopeID :execrows
-UPDATE catalog.outbox_events
-SET status = 'delivered',
-    sent_at = COALESCE(sent_at, now()),
-    lease_owner = NULL,
-    lease_until = NULL
-WHERE ((payload->>'id') = $1::text OR id::text = $1::text)
-  AND (status <> 'delivering' OR lease_until IS NULL OR lease_until <= clock_timestamp())
-`
-
-func (q *Queries) ConfirmOutboxByEnvelopeID(ctx context.Context, dollar_1 string) (int64, error) {
-	result, err := q.db.Exec(ctx, confirmOutboxByEnvelopeID, dollar_1)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const countPendingOutbox = `-- name: CountPendingOutbox :one
-SELECT count(*)::bigint FROM catalog.outbox_events WHERE sent_at IS NULL
-`
-
-func (q *Queries) CountPendingOutbox(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countPendingOutbox)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const getActivityBucket = `-- name: GetActivityBucket :one
 SELECT data FROM catalog.activity_buckets WHERE id = $1
 `
@@ -425,55 +396,6 @@ func (q *Queries) ListDiscoverySnapshot(ctx context.Context, arg ListDiscoverySn
 			return nil, err
 		}
 		items = append(items, data)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPendingOutbox = `-- name: ListPendingOutbox :many
-SELECT e.payload FROM catalog.outbox_events AS e
-WHERE e.sent_at IS NULL
-  AND e.status IN ('pending', 'delivering')
-  AND (
-    (e.status = 'pending' AND e.next_attempt_at <= clock_timestamp())
-    OR (e.status = 'delivering' AND e.lease_until IS NOT NULL AND e.lease_until <= clock_timestamp())
-  )
-  AND NOT ((e.payload->>'subject') = ANY(COALESCE($2::text[], ARRAY[]::text[])))
-  AND NOT EXISTS (
-    SELECT 1
-    FROM catalog.outbox_events AS prior
-    WHERE prior.aggregate_id = e.aggregate_id
-      AND prior.seq < e.seq
-      AND prior.status IN ('pending', 'delivering', 'dead_letter')
-      AND NOT (
-        (prior.status = 'pending' AND prior.next_attempt_at <= clock_timestamp())
-        OR (prior.status = 'delivering' AND prior.lease_until IS NOT NULL AND prior.lease_until <= clock_timestamp())
-      )
-  )
-ORDER BY (e.payload->>'source') COLLATE "C", (e.payload->>'subject') COLLATE "C", ((e.payload->'data'->>'revision')::bigint), (e.payload->>'id') COLLATE "C"
-LIMIT $1
-`
-
-type ListPendingOutboxParams struct {
-	Limit   int32
-	Column2 []string
-}
-
-func (q *Queries) ListPendingOutbox(ctx context.Context, arg ListPendingOutboxParams) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, listPendingOutbox, arg.Limit, arg.Column2)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := [][]byte{}
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			return nil, err
-		}
-		items = append(items, payload)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -932,15 +854,6 @@ SELECT catalog.maintain_discovery_history($1::integer)
 
 func (q *Queries) MaintainDiscoveryHistory(ctx context.Context, dollar_1 int32) error {
 	_, err := q.db.Exec(ctx, maintainDiscoveryHistory, dollar_1)
-	return err
-}
-
-const notifyChannel = `-- name: NotifyChannel :exec
-SELECT pg_notify($1::text, '')
-`
-
-func (q *Queries) NotifyChannel(ctx context.Context, dollar_1 string) error {
-	_, err := q.db.Exec(ctx, notifyChannel, dollar_1)
 	return err
 }
 

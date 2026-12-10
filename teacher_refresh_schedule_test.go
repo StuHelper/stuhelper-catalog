@@ -121,7 +121,7 @@ func TestTeacherRefreshScheduleUsesTheLiveWindowAndRevision(t *testing.T) {
 	if err != nil || len(audits.Records) != 3 {
 		t.Fatalf("expected one audit per policy revision: %+v %v", audits, err)
 	}
-	events, err := s.Repo.(c.OutboxReader).PendingOutbox(ctx, 100, nil)
+	events := listPendingCatalogOutbox(t, s.Repo.(*postgres.Repository))
 	var revisions []int64
 	for _, event := range events {
 		if event.Type == "catalog.teacher-sites.refresh-schedule-updated.v1" {

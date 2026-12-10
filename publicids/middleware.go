@@ -307,11 +307,9 @@ func (w *publicResponse) WriteHeader(status int) {
 			w.Header().Del("ETag")
 			wildReq := w.req.Clone(w.ctx)
 			wildReq.Header.Set("If-None-Match", "*")
-			transport.RespondConditionalJSON(w.ResponseWriter, wildReq, transport.ConditionalOptions{
-				ScopeVary:    "publicids:" + w.scope,
+			transport.RespondConditionalBytes(w.ResponseWriter, wildReq, "publicids:"+w.scope, false, transport.EncodedPayload{
 				ETagRevision: w.content.etagRevision(w.scope, upstreamETag),
-				Public:       false,
-				ComputeBody:  func() (any, error) { return nil, nil },
+				RawJSON:      []byte("{}"),
 			})
 			return
 		}
@@ -414,11 +412,13 @@ func (w *publicResponse) finish() {
 	if cacheable {
 		w.Header().Del("Content-Length")
 		w.Header().Del("ETag")
-		transport.RespondConditionalJSON(w.ResponseWriter, w.req, transport.ConditionalOptions{
-			ScopeVary:    "publicids:" + w.scope,
+		raw := payload
+		if len(raw) == 0 && w.req.Method == http.MethodHead {
+			raw = []byte("{}")
+		}
+		transport.RespondConditionalBytes(w.ResponseWriter, w.req, "publicids:"+w.scope, false, transport.EncodedPayload{
 			ETagRevision: w.content.etagRevision(w.scope, upstreamETag),
-			Public:       false,
-			ComputeBody:  func() (any, error) { return json.RawMessage(payload), nil },
+			RawJSON:      raw,
 		})
 		return
 	}

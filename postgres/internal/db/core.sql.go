@@ -226,7 +226,9 @@ const getFilterOptionsVersion = `-- name: GetFilterOptionsVersion :one
 SELECT (
   COALESCE((SELECT revision FROM catalog.directory_revision WHERE singleton), 0)::text || ':' ||
   COALESCE((SELECT version FROM catalog.projection_heads WHERE school_id = $1::text), 0)::text || ':' ||
-  COALESCE((SELECT (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint FROM catalog.projection_pending WHERE school_id = $1::text AND cardinality(homepage_revoked_ids) + cardinality(verified_teachers_unavailable_ids) > 0), 0)::text
+  COALESCE((SELECT (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint FROM catalog.projection_pending WHERE school_id = $1::text AND cardinality(homepage_revoked_ids) + cardinality(verified_teachers_unavailable_ids) > 0), 0)::text || ':' ||
+  COALESCE((SELECT revision FROM catalog.teacher_homepage_allowlists WHERE school_id = $1::text), 0)::text || ':' ||
+  COALESCE((SELECT sum(revision) FROM catalog.teacher_homepage_controls WHERE school_id = $1::text), 0)::text
 )::text AS version
 `
 

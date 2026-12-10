@@ -72,10 +72,7 @@ func TestProjectedDiscoveryUsesThePublishedTeachingRelations(t *testing.T) {
 	assertTeachers("current", doc.TeacherIDs, "second-teacher", "teacher")
 	assertTeachers("snapshot", snapshot().TeacherIDs, "second-teacher", "teacher")
 	var foundEvent bool
-	events, err := repo.PendingOutbox(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	events := listPendingCatalogOutbox(t, repo)
 	for _, event := range events {
 		if event.Type == "catalog.discovery.v1" && event.Subject == "course" && event.Data.Revision == doc.Revision {
 			assertTeachers("outbox", event.Data.TeacherIDs, "second-teacher", "teacher")
@@ -372,7 +369,7 @@ func TestDiscoveryNotificationAndAuditAtomicity(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer listener.Release()
-	if _, e = listener.Exec(ctx, `LISTEN catalog_outbox`); e != nil {
+	if _, e = listener.Exec(ctx, `LISTEN `+c.OutboxChannel); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = migration.Exec(context.Background(), `CREATE FUNCTION catalog.fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END $$; CREATE TRIGGER fail_audit BEFORE INSERT ON catalog.audit FOR EACH ROW EXECUTE FUNCTION catalog.fail_audit()`); e != nil {
@@ -404,7 +401,7 @@ func TestDiscoveryNotificationAndAuditAtomicity(t *testing.T) {
 	notification, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
 	notif, e := listener.Conn().WaitForNotification(notification)
-	if e == nil && notif.Channel != "catalog_outbox" {
+	if e == nil && (notif.Channel != c.OutboxChannel || notif.Payload != "catalog") {
 		t.Error(notif)
 	}
 	if e != nil {

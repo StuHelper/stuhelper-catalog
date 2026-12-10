@@ -263,7 +263,7 @@ func TestTimetableTransactionNotificationAndMigration(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer listener.Release()
-	if _, e = listener.Exec(ctx, `LISTEN catalog_outbox`); e != nil {
+	if _, e = listener.Exec(ctx, `LISTEN `+c.OutboxChannel); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = s.PutTimetable(ctx, admin, timetable()); e != nil {
@@ -275,7 +275,7 @@ func TestTimetableTransactionNotificationAndMigration(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if notif.Channel != "catalog_outbox" {
+	if notif.Channel != c.OutboxChannel || notif.Payload != "catalog" {
 		t.Error(notif)
 	}
 	// A failed audit must roll back the configuration and its pending event.

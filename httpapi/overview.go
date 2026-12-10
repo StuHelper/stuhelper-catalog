@@ -1,11 +1,13 @@
 package httpapi
 
 import (
-	c "github.com/StuHelper/stuhelper-catalog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-platform/transport"
 )
 
 func readDirectoryIDList(q url.Values, key string) ([]string, error) {
@@ -76,7 +78,7 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			return
 		}
 		var school string
-		v, err := h.Service.ReadDirectory(c.WithResolvedSchool(req.Context(), &school), p, c.DirectoryQuery{
+		payload, err := h.Service.ReadDirectoryEncoded(c.WithResolvedSchool(req.Context(), &school), p, c.DirectoryQuery{
 			Filter:        filter,
 			DepartmentIDs: deptIDs,
 			CategoryIDs:   catIDs,
@@ -84,7 +86,11 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			CreditsMax:    creditsMax,
 			Sort:          q.Get("sort"),
 		})
-		respondConditional(w, req, "catalog/directory:"+p.Subject+":"+school+":"+req.URL.RawQuery, v, err)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		transport.RespondConditionalBytes(w, req, "catalog/directory:"+p.Subject+":"+school+":"+req.URL.RawQuery, false, payload)
 	})
 	m.HandleFunc("GET /api/v1/catalog/me/recent-courses", func(w http.ResponseWriter, req *http.Request) {
 		p, ok := h.principal(w, req)
