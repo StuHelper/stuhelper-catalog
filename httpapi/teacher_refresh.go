@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"encoding/json"
-	c "github.com/StuHelper/stuhelper-catalog"
 	"net/http"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-platform/transport"
 )
 
 func (h Handler) filterOptions(w http.ResponseWriter, r *http.Request) {
@@ -18,8 +20,12 @@ func (h Handler) filterOptions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var school string
-	v, e := h.Service.ReadFilterOptions(c.WithResolvedSchool(r.Context(), &school), p, r.URL.Query().Get("kind"), r.URL.Query().Get("school_id"))
-	respondConditional(w, r, "catalog/filter-options:"+p.Subject+":"+school+":"+r.URL.RawQuery, v, e)
+	payload, e := h.Service.ReadFilterOptionsEncoded(c.WithResolvedSchool(r.Context(), &school), p, r.URL.Query().Get("kind"), r.URL.Query().Get("school_id"))
+	if e != nil {
+		respond(w, nil, e)
+		return
+	}
+	transport.RespondConditionalBytes(w, r, "catalog/filter-options:"+p.Subject+":"+school+":"+r.URL.RawQuery, false, payload)
 }
 func (h Handler) teacherRefreshRoutes(m *http.ServeMux) {
 	const root = "/api/v1/catalog/admin/schools/{school_id}/teacher-sites"

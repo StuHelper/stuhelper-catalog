@@ -7,7 +7,6 @@ import (
 	"fmt"
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
-	"github.com/jackc/pgx/v5/stdlib"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,12 +18,12 @@ import (
 func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 	repo, db := database(t)
 	ctx := context.Background()
-	listener, e := repo.DB.Conn(ctx)
+	listener, e := repo.Pool.Acquire(ctx)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer listener.Close()
-	if _, e = listener.ExecContext(ctx, "LISTEN "+c.OutboxChannel); e != nil {
+	defer listener.Release()
+	if _, e = listener.Exec(ctx, "LISTEN "+c.OutboxChannel); e != nil {
 		t.Fatal(e)
 	}
 	publish := func(id, subject string, revision int64, rollback bool) error {
@@ -42,7 +41,7 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 		t.Fatal("expected rollback")
 	}
 	noNotice, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	e = listener.Raw(func(raw any) error { _, e := raw.(*stdlib.Conn).Conn().WaitForNotification(noNotice); return e })
+	_, e = listener.Conn().WaitForNotification(noNotice)
 	cancel()
 	if !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatal("rollback notified", e)
@@ -52,7 +51,7 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 		t.Fatal(pending, e)
 	}
 	var count int
-	if e = db.QueryRow(`SELECT count(*) FROM catalog.audit`).Scan(&count); e != nil || count != 0 {
+	if e = db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.audit`).Scan(&count); e != nil || count != 0 {
 		t.Fatal("rollback audit", count, e)
 	}
 	// Publish revisions out of order to distinguish numeric order from timestamps/IDs.
@@ -65,18 +64,15 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 		}
 	}
 	notice, stop := context.WithTimeout(ctx, time.Second)
-	e = listener.Raw(func(raw any) error {
-		n, e := raw.(*stdlib.Conn).Conn().WaitForNotification(notice)
-		if e == nil && (n.Channel != c.OutboxChannel || n.Payload != "") {
-			t.Error(n)
-		}
-		return e
-	})
+	notif, e := listener.Conn().WaitForNotification(notice)
+	if e == nil && (notif.Channel != c.OutboxChannel || notif.Payload != "") {
+		t.Error(notif)
+	}
 	stop()
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = listener.ExecContext(ctx, "UNLISTEN *"); e != nil {
+	if _, e = listener.Exec(ctx, "UNLISTEN *"); e != nil {
 		t.Fatal(e)
 	}
 	// Accumulate without a listener, then read through a fresh repository instance.
@@ -85,7 +81,7 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	restarted := &postgres.Repository{DB: repo.DB}
+	restarted := &postgres.Repository{Pool: repo.Pool}
 	pending, e = restarted.PendingOutbox(ctx, 100, nil)
 	if e != nil || len(pending) != 100 {
 		t.Fatal(len(pending), e)
@@ -112,7 +108,7 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 		}
 	}
 	var first time.Time
-	if e = db.QueryRow(`SELECT sent_at FROM catalog.outbox WHERE id=$1`, pending[0].ID).Scan(&first); e != nil {
+	if e = db.QueryRow(context.Background(), `SELECT sent_at FROM catalog.outbox_events WHERE payload->>'id'=$1`, pending[0].ID).Scan(&first); e != nil {
 		t.Fatal(e)
 	}
 	var wg sync.WaitGroup
@@ -128,7 +124,7 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 		}
 	}
 	var second time.Time
-	if e = db.QueryRow(`SELECT sent_at FROM catalog.outbox WHERE id=$1`, pending[0].ID).Scan(&second); e != nil || !first.Equal(second) {
+	if e = db.QueryRow(context.Background(), `SELECT sent_at FROM catalog.outbox_events WHERE payload->>'id'=$1`, pending[0].ID).Scan(&second); e != nil || !first.Equal(second) {
 		t.Fatal(first, second, e)
 	}
 	rest, e := repo.PendingOutbox(ctx, 100, nil)
@@ -168,7 +164,7 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 		t.Fatal(e)
 	}
 	var index string
-	if e = db.QueryRow(`SELECT indexdef FROM pg_indexes WHERE schemaname='catalog' AND indexname='catalog_outbox_pending'`).Scan(&index); e != nil || !strings.Contains(index, "WHERE (sent_at IS NULL)") || !strings.Contains(index, "bigint") {
+	if e = db.QueryRow(context.Background(), `SELECT indexdef FROM pg_indexes WHERE schemaname='catalog' AND indexname='catalog_outbox_events_pending'`).Scan(&index); e != nil || !strings.Contains(index, "sent_at IS NULL") || !strings.Contains(index, "bigint") {
 		t.Fatal(index, e)
 	}
 }
@@ -205,7 +201,7 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 	for _, event := range events {
 		// Marshaling a typed relay envelope must preserve the complete stored payload.
 		var raw []byte
-		if e = repo.DB.QueryRow(`SELECT data FROM catalog.outbox WHERE id=$1`, event.ID).Scan(&raw); e != nil {
+		if e = repo.Pool.QueryRow(context.Background(), `SELECT payload FROM catalog.outbox_events WHERE payload->>'id'=$1`, event.ID).Scan(&raw); e != nil {
 			t.Fatal(e)
 		}
 		encoded, e := json.Marshal(event)
@@ -455,10 +451,10 @@ func TestBoundedPruningHostAllowlistAndOperationalMetrics(t *testing.T) {
 		}
 	}
 	sentCutoff := time.Now().UTC().Add(-time.Hour)
-	if _, err := repo.DB.ExecContext(ctx, `UPDATE catalog.outbox SET sent_at=$1 WHERE id IN ($2,$3)`, sentCutoff.Add(-time.Minute), pending[0].ID, pending[1].ID); err != nil {
+	if _, err := repo.Pool.Exec(ctx, `UPDATE catalog.outbox_events SET status='delivered', sent_at=$1 WHERE payload->>'id' IN ($2,$3)`, sentCutoff.Add(-time.Minute), pending[0].ID, pending[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.DB.ExecContext(ctx, `UPDATE catalog.outbox SET sent_at=$1 WHERE id=$2`, sentCutoff.Add(time.Minute), pending[2].ID); err != nil {
+	if _, err := repo.Pool.Exec(ctx, `UPDATE catalog.outbox_events SET status='delivered', sent_at=$1 WHERE payload->>'id'=$2`, sentCutoff.Add(time.Minute), pending[2].ID); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := repo.PruneSentOutbox(ctx, sentCutoff, 1); err != nil || n != 1 {
@@ -551,7 +547,7 @@ func TestBoundedPruningHostAllowlistAndOperationalMetrics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := repo.DB.ExecContext(ctx, `INSERT INTO catalog.projection_failures(school_id,failed_at,reason) VALUES('school',$1,'build_timeout') ON CONFLICT(school_id) DO UPDATE SET failed_at=excluded.failed_at,reason=excluded.reason`, builtAt.Add(30*time.Second)); err != nil {
+	if _, err := repo.Pool.Exec(ctx, `INSERT INTO catalog.projection_failures(school_id,failed_at,reason) VALUES('school',$1,'build_timeout') ON CONFLICT(school_id) DO UPDATE SET failed_at=excluded.failed_at,reason=excluded.reason`, builtAt.Add(30*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	s.Clock = func() time.Time { return builtAt.Add(90 * time.Second) }

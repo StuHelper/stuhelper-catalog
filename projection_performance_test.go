@@ -16,14 +16,14 @@ import (
 func TestDirectoryProjectionProductionScaleBeforeAfter(t *testing.T) {
 	repo, admin := database(t)
 	ctx := context.Background()
-	if _, err := admin.Exec(directoryScaleSeed); err != nil {
+	if _, err := admin.Exec(context.Background(), directoryScaleSeed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(`INSERT INTO catalog.teacher_directory(teacher_id,school_id,teaching,updated_at) SELECT id,school_id,true,now() FROM catalog.objects WHERE kind='teacher'; ANALYZE catalog.teacher_directory`); err != nil {
+	if _, err := admin.Exec(context.Background(), `INSERT INTO catalog.teacher_directory(teacher_id,school_id,teaching,updated_at) SELECT id,school_id,true,now() FROM catalog.objects WHERE kind='teacher'; ANALYZE catalog.teacher_directory`); err != nil {
 		t.Fatal(err)
 	}
 	// Keep the source cardinality fixed while supplying explicit sports metadata.
-	if _, err := admin.Exec(`UPDATE catalog.objects SET name=CASE id WHEN 'category-000001' THEN 'Synthetic sports' ELSE 'Synthetic sports alias' END,
+	if _, err := admin.Exec(context.Background(), `UPDATE catalog.objects SET name=CASE id WHEN 'category-000001' THEN 'Synthetic sports' ELSE 'Synthetic sports alias' END,
  data=jsonb_set(data,'{object,name}',to_jsonb(CASE id WHEN 'category-000001' THEN 'Synthetic sports' ELSE 'Synthetic sports alias' END))
  WHERE id IN('category-000001','category-000002');
  UPDATE catalog.objects SET data=jsonb_set(data,'{object,sports_project_code}',to_jsonb('sport-'||((substring(id from 7)::integer/63)%3+1)::text))
@@ -31,8 +31,7 @@ func TestDirectoryProjectionProductionScaleBeforeAfter(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo.RequireTeacherDirectory = true
-	repo.DB.SetMaxOpenConns(3)
-	repo.DB.SetMaxIdleConns(3)
+	limitPoolConns(t, repo, 3)
 	p := c.Principal{Subject: "synthetic-projection-benchmark", Schools: []string{"school-000001"}, CanImport: true}
 	type measurement struct {
 		FirstMS float64 `json:"first_ms"`
@@ -56,7 +55,7 @@ func TestDirectoryProjectionProductionScaleBeforeAfter(t *testing.T) {
 	measure := func(projected bool) map[string]measurement {
 		out := map[string]measurement{}
 		for _, tc := range cases {
-			reader := &postgres.Repository{DB: repo.DB, RequireTeacherDirectory: true, RequireDirectoryProjection: projected}
+			reader := &postgres.Repository{Pool: repo.Pool, RequireTeacherDirectory: true, RequireDirectoryProjection: projected}
 			service := &c.Service{Repo: reader, ReadAccess: uiScaleAccess{}, DirectoryMetrics: metrics}
 			m := measurement{}
 			timings := []float64{}
@@ -164,7 +163,7 @@ func TestDirectoryProjectionProductionScaleBeforeAfter(t *testing.T) {
 // The 557205-row source fixture and the term cutoff stay fixed between runs.
 func BenchmarkDirectoryProjectionRebuild(b *testing.B) {
 	repo, admin := database(b)
-	if _, err := admin.Exec(directoryScaleSeed); err != nil {
+	if _, err := admin.Exec(context.Background(), directoryScaleSeed); err != nil {
 		b.Fatal(err)
 	}
 	ctx := context.Background()
@@ -186,7 +185,7 @@ func BenchmarkDirectoryProjectionRebuild(b *testing.B) {
 		b.Fatal(err)
 	}
 	var name string
-	if err := admin.QueryRow("SELECT name FROM catalog.objects WHERE id='category-000001'").Scan(&name); err != nil {
+	if err := admin.QueryRow(context.Background(), "SELECT name FROM catalog.objects WHERE id='category-000001'").Scan(&name); err != nil {
 		b.Fatal(err)
 	}
 	policy := c.DefaultDirectoryPolicy()

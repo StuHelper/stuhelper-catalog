@@ -11,9 +11,11 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/StuHelper/stuhelper-platform/cache"
 	"github.com/StuHelper/stuhelper-platform/policy"
 )
 
@@ -37,6 +39,9 @@ type Service struct {
 	Policies                      *policy.Store
 	Repo                          Repository
 	Clock                         func() time.Time
+	filterCacheOnce               sync.Once
+	filterCache                   *cache.ReadThroughCache[string, filterOptionsCacheEntry]
+	readPayloadCache              *cache.ReadThroughCache[string, cachedReadPayload]
 }
 
 func (s *Service) now() time.Time {

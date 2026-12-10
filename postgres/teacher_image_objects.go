@@ -2,11 +2,12 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func imageClass(k c.TeacherImageKey) string {
@@ -15,26 +16,30 @@ func imageClass(k c.TeacherImageKey) string {
 	}
 	return "avatars"
 }
-func lockImage(ctx context.Context, tx *sql.Tx, k c.TeacherImageKey) error {
-	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,3))`, imageClass(k)+"/"+k.Digest)
-	return safe(err)
+
+func lockImage(ctx context.Context, q *db.Queries, k c.TeacherImageKey) error {
+	return safe(q.LockImageAdvisory(ctx, imageClass(k)+"/"+k.Digest))
 }
 
 // Commit the upload intent on a second connection before any external PUT.
 // A failed SQL publication or process crash then remains discoverable without
 // granting the runtime permission to enumerate a COS bucket.
-func registerImage(ctx context.Context, tx *sql.Tx, db *sql.DB, k c.TeacherImageKey) error {
-	if err := lockImage(ctx, tx, k); err != nil {
+func registerImage(ctx context.Context, q *db.Queries, pool *pgxpool.Pool, k c.TeacherImageKey) error {
+	if err := lockImage(ctx, q, k); err != nil {
 		return err
 	}
 	register, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_, err := db.ExecContext(register, `INSERT INTO catalog.teacher_image_objects(class,digest) VALUES ($1,$2) ON CONFLICT DO NOTHING`, imageClass(k), k.Digest)
+	err := db.New(pool).RegisterTeacherImageObject(register, db.RegisterTeacherImageObjectParams{
+		Class:  imageClass(k),
+		Digest: k.Digest,
+	})
 	return safe(err)
 }
+
 func (t *transaction) writeTeacherImage(k c.TeacherImageKey, data []byte, publish func([]byte) error) error {
 	if _, external := t.teacherImageStorage.(c.TeacherImageObjects); external {
-		if err := registerImage(t.ctx, t.tx, t.imageRegistryDB, k); err != nil {
+		if err := registerImage(t.ctx, t.q, t.imageRegistryPool, k); err != nil {
 			return err
 		}
 	}
@@ -50,7 +55,7 @@ func (r *Repository) PrepareTeacherImage(ctx context.Context, k c.TeacherImageKe
 	}
 	return r.Transaction(ctx, func(port c.Transaction) error {
 		t := port.(*transaction)
-		if err := lockImage(ctx, t.tx, k); err != nil {
+		if err := lockImage(ctx, t.q, k); err != nil {
 			return err
 		}
 		visible, err := t.publicationVisible(k)
@@ -60,14 +65,20 @@ func (r *Repository) PrepareTeacherImage(ctx context.Context, k c.TeacherImageKe
 		if !visible {
 			return c.ErrNotFound
 		}
-		var exists bool
-		err = t.tx.QueryRowContext(ctx, `SELECT has_delivery FROM catalog.teacher_image_objects WHERE class=$1 AND digest=$2`, imageClass(k), k.Digest).Scan(&exists)
+		class := imageClass(k)
+		exists, err := t.q.GetTeacherImageObjectDelivery(ctx, db.GetTeacherImageObjectDeliveryParams{
+			Class:  class,
+			Digest: k.Digest,
+		})
 		if err != nil {
 			return safe(err)
 		}
 		if !exists {
 			intent, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_, err = r.DB.ExecContext(intent, `UPDATE catalog.teacher_image_objects SET copy_pending=true WHERE class=$1 AND digest=$2`, imageClass(k), k.Digest)
+			err = db.New(r.Pool).MarkTeacherImageCopyPending(intent, db.MarkTeacherImageCopyPendingParams{
+				Class:  class,
+				Digest: k.Digest,
+			})
 			cancel()
 			if err != nil {
 				return safe(err)
@@ -75,18 +86,30 @@ func (r *Repository) PrepareTeacherImage(ctx context.Context, k c.TeacherImageKe
 			if err := store.PublishCopy(ctx, k); err != nil {
 				return err
 			}
-			if _, err = t.tx.ExecContext(ctx, `UPDATE catalog.teacher_image_objects SET has_delivery=true,copy_pending=false WHERE class=$1 AND digest=$2`, imageClass(k), k.Digest); err != nil {
+			if err = t.q.MarkTeacherImageDelivered(ctx, db.MarkTeacherImageDeliveredParams{
+				Class:  class,
+				Digest: k.Digest,
+			}); err != nil {
 				return safe(err)
 			}
 		}
-		_, err = t.tx.ExecContext(ctx, `INSERT INTO catalog.teacher_image_publications(class,digest,kind,school,owner_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, imageClass(k), k.Digest, k.Kind, k.School, k.OwnerID)
-		return safe(err)
+		return safe(t.q.InsertTeacherImagePublication(ctx, db.InsertTeacherImagePublicationParams{
+			Class:   class,
+			Digest:  k.Digest,
+			Kind:    string(k.Kind),
+			School:  k.School,
+			OwnerID: k.OwnerID,
+		}))
 	})
 }
+
 func (t *transaction) publicationVisible(k c.TeacherImageKey) (bool, error) {
 	if k.Kind == c.RequestPortrait {
-		var ok bool
-		err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.teacher_homepage_request_photos p JOIN catalog.teacher_homepage_requests r ON r.id=p.request_id WHERE r.school_id=$1 AND r.id=$2 AND p.photo_id=$3 AND `+readableTeacherHomepageRequest+`)`, k.School, k.OwnerID, k.Digest).Scan(&ok)
+		ok, err := t.q.IsRequestPortraitVisible(t.ctx, db.IsRequestPortraitVisibleParams{
+			SchoolID: k.School,
+			ID:       k.OwnerID,
+			PhotoID:  k.Digest,
+		})
 		return ok, safe(err)
 	}
 	teacher, err := t.PublicObject(k.OwnerID)
@@ -104,8 +127,10 @@ func (t *transaction) publicationVisible(k c.TeacherImageKey) (bool, error) {
 		if err != nil || photos[k.OwnerID] == nil {
 			return false, err
 		}
-		var visible bool
-		err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.teacher_avatar_cache WHERE source_digest=$1 AND digest=$2)`, photos[k.OwnerID].ID, k.Digest).Scan(&visible)
+		visible, err := t.q.IsDirectoryPortraitCached(t.ctx, db.IsDirectoryPortraitCachedParams{
+			SourceDigest: photos[k.OwnerID].ID,
+			Digest:       k.Digest,
+		})
 		return visible, safe(err)
 	}
 	return c.TeacherImageIsPublished(t, teacher, k)
@@ -115,9 +140,10 @@ func (t *transaction) recheckTeacherImagePublications(school, owner string) erro
 	if _, ok := t.teacherImageStorage.(c.TeacherImageObjects); !ok {
 		return nil
 	}
-	_, err := t.tx.ExecContext(t.ctx, `UPDATE catalog.teacher_image_publications SET next_check='-infinity'
- WHERE school=$1 AND ($2='' OR owner_id=$2) AND kind<>'request-portrait'`, school, owner)
-	return safe(err)
+	return safe(t.q.RecheckTeacherImagePublications(t.ctx, db.RecheckTeacherImagePublicationsParams{
+		School:  school,
+		Column2: owner,
+	}))
 }
 
 func (t *transaction) TeacherHomepagePhotoMetadata(school, teacher, digest string, override bool) (c.TeacherHomepageImage, error) {

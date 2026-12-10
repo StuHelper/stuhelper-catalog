@@ -2,13 +2,14 @@ package postgres
 
 import (
 	"context"
-	c "github.com/StuHelper/stuhelper-catalog"
 	"time"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/StuHelper/stuhelper-platform/outbox"
 )
 
 var _ c.OutboxReader = (*Repository)(nil)
-
-const pendingOutboxSQL = `SELECT data FROM catalog.outbox WHERE sent_at IS NULL AND NOT ((data->>'subject') = ANY(COALESCE($2::text[], ARRAY[]::text[]))) ORDER BY (data->>'source') COLLATE "C", (data->>'subject') COLLATE "C", (data->'data'->>'revision')::bigint, id COLLATE "C" LIMIT $1`
 
 func (r *Repository) PendingOutbox(ctx context.Context, limit int, excludeSubjects []string) ([]c.Envelope, error) {
 	if limit < 1 || limit > 100 || len(excludeSubjects) > 1000 {
@@ -16,21 +17,21 @@ func (r *Repository) PendingOutbox(ctx context.Context, limit int, excludeSubjec
 	}
 	var out []c.Envelope
 	err := r.Transaction(ctx, func(tx c.Transaction) error {
-		var e error
-		out, e = list[c.Envelope](tx.(*transaction), pendingOutboxSQL, limit, excludeSubjects)
+		rows, e := tx.(*transaction).q.ListPendingOutbox(ctx, db.ListPendingOutboxParams{
+			Limit:   int32(limit),
+			Column2: excludeSubjects,
+		})
+		out, e = decodeMany[c.Envelope](rows, e)
 		return e
 	})
 	return out, err
 }
+
 func (r *Repository) ConfirmOutbox(ctx context.Context, id string) error {
 	if id == "" || len(id) > 200 {
 		return c.ErrInput
 	}
-	result, e := r.DB.ExecContext(ctx, `UPDATE catalog.outbox SET sent_at=COALESCE(sent_at,now()) WHERE id=$1`, id)
-	if e != nil {
-		return safe(e)
-	}
-	n, e := result.RowsAffected()
+	n, e := db.New(r.Pool).ConfirmOutboxByEnvelopeID(ctx, id)
 	if e != nil {
 		return safe(e)
 	}
@@ -39,24 +40,45 @@ func (r *Repository) ConfirmOutbox(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
 func (r *Repository) PruneSentOutbox(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if before.IsZero() || limit < 1 || limit > 1000 {
 		return 0, c.ErrInput
 	}
-	result, err := r.DB.ExecContext(ctx, `DELETE FROM catalog.outbox WHERE id IN (SELECT id FROM catalog.outbox WHERE sent_at IS NOT NULL AND sent_at<$1 ORDER BY sent_at,id LIMIT $2)`, before.UTC(), limit)
-	if err != nil {
-		return 0, safe(err)
-	}
-	n, err := result.RowsAffected()
+	n, err := db.New(r.Pool).PruneSentOutbox(ctx, db.PruneSentOutboxParams{
+		Column1: ts(before),
+		Column2: int32(limit),
+	})
 	return n, safe(err)
 }
+
 func (t *transaction) saveEnvelope(v c.Envelope) error {
 	if v.SpecVersion != "1.0" || v.Source != "catalog" || v.ID == "" || len(v.ID) > 200 || v.Subject == "" || v.Type == "" || v.Time.IsZero() || v.Data.Revision < 1 {
 		return c.ErrInput
 	}
-	if e := t.save(`INSERT INTO catalog.outbox(id,data) VALUES($1,$2)`, v, v.ID); e != nil {
-		return e
+	q := t.repo.outboxQueue()
+	if q == nil {
+		return c.ErrUnavailable
 	}
-	_, e := t.tx.ExecContext(t.ctx, `SELECT pg_notify($1,'')`, c.OutboxChannel)
-	return safe(e)
+	raw, err := encodeJSON(v)
+	if err != nil {
+		return err
+	}
+	// Coordinate catalog.discovery.v1 single inserts with bulk projection outbox
+	// inserts via a single shared gate without blocking unrelated topics or
+	// creating share-to-exclusive lock upgrades before flushProjection.
+	if v.Type == "catalog.discovery.v1" {
+		if err := t.q.LockOutboxShared(t.ctx); err != nil {
+			return safe(err)
+		}
+	}
+	if _, err := q.Enqueue(t.ctx, t.tx, outbox.Event{
+		Topic:       v.Type,
+		AggregateID: v.Subject,
+		Revision:    v.Data.Revision,
+		Payload:     raw,
+	}); err != nil {
+		return safe(err)
+	}
+	return safe(t.q.NotifyChannel(t.ctx, c.OutboxChannel))
 }

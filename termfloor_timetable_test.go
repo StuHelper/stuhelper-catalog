@@ -14,9 +14,9 @@ import (
 func TestTimetableFloorInventoryAndCleanupPostgres(t *testing.T) {
 	s, p, admin, _ := projectionFixture(t)
 	ctx := context.Background()
-	repo := &postgres.Repository{DB: admin}
+	repo := &postgres.Repository{Pool: admin}
 	for _, id := range []string{"pre-spring", "a-old"} {
-		_, err := admin.ExecContext(ctx, `INSERT INTO catalog.timetables(school_id,term_id,data)
+		_, err := admin.Exec(ctx, `INSERT INTO catalog.timetables(school_id,term_id,data)
  VALUES('school',$1,jsonb_build_object('school_id','school','term_id',$1::text,'revision',1))`, id)
 		if err != nil {
 			t.Fatal(err)
@@ -61,7 +61,7 @@ func TestTimetableFloorInventoryAndCleanupPostgres(t *testing.T) {
 		t.Fatal(remaining, err)
 	}
 	var calendars, termOrders int
-	if err := admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM catalog.timetables),
+	if err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM catalog.timetables),
  (SELECT count(*) FROM catalog.term_orders WHERE id IN ('a-old','pre-spring','z-boundary'))`).Scan(&calendars, &termOrders); err != nil || calendars != 1 || termOrders != 3 {
 		t.Fatal("cleanup touched records outside its scope", calendars, termOrders, err)
 	}

@@ -1,10 +1,32 @@
 package postgres
 
 import (
+	sq "github.com/Masterminds/squirrel"
 	catalog "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
 	"github.com/jackc/pgx/v5"
-	"strings"
 )
+
+func (t *transaction) queryObjects(query string, args ...any) ([]catalog.Object, error) {
+	rows, err := t.tx.Query(t.ctx, query, args...)
+	if err != nil {
+		return nil, safe(err)
+	}
+	defer rows.Close()
+	out := []catalog.Object{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, safe(err)
+		}
+		v, err := decodeOne[catalog.Object](raw, nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, safe(rows.Err())
+}
 
 // Filters follow the same offering and teaching class; independent EXISTS clauses
 // must not combine one term's category with another term's teacher.
@@ -16,7 +38,7 @@ func (t *transaction) List(f catalog.Filter) ([]catalog.Object, error) {
 		// These bounded pages are latency-sensitive. LLVM compilation of the
 		// relational predicates can exceed the query's work and memory budget.
 		// The setting ends with this transaction; other module queries keep theirs.
-		if _, err := t.tx.ExecContext(t.ctx, "SET LOCAL jit=off"); err != nil {
+		if err := t.q.SetLocalJitOff(t.ctx); err != nil {
 			return nil, safe(err)
 		}
 		prefixLimit := 0
@@ -25,8 +47,11 @@ func (t *transaction) List(f catalog.Filter) ([]catalog.Object, error) {
 		} else if f.Kind == "course" && f.CategoryID != "" && f.Query == "" && f.DepartmentID == "" && f.NatureID == "" && f.TeacherID == "" && f.IDs == nil {
 			// Only broad categories benefit from scanning an ordered course prefix.
 			// Stop this covering-index probe after 4097 matching class keys.
-			var broad bool
-			if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.objects WHERE kind='class' AND category_id<>'' AND category_id=$1 AND ($2='' OR school_id=$2) OFFSET 4096)`, pgx.QueryExecModeExec, f.CategoryID, f.SchoolID).Scan(&broad); err != nil {
+			broad, err := t.q.IsBroadCourseCategory(t.ctx, db.IsBroadCourseCategoryParams{
+				CategoryID: f.CategoryID,
+				Column2:    f.SchoolID,
+			})
+			if err != nil {
 				return nil, safe(err)
 			}
 			if broad {
@@ -34,8 +59,11 @@ func (t *transaction) List(f catalog.Filter) ([]catalog.Object, error) {
 			}
 		}
 		if prefixLimit != 0 {
-			q, args := directoryPageQuery(f, prefixLimit, t.requireTeacherDirectory)
-			rows, err := list[catalog.Object](t, q, append([]any{pgx.QueryExecModeExec}, args...)...)
+			q, args, err := directoryPageQuery(f, prefixLimit, t.requireTeacherDirectory)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			rows, err := t.queryObjects(q, append([]any{pgx.QueryExecModeExec}, args...)...)
 			if err != nil {
 				return nil, err
 			}
@@ -43,70 +71,334 @@ func (t *transaction) List(f catalog.Filter) ([]catalog.Object, error) {
 				return rows, nil
 			}
 		}
-		q, args := directoryPageQuery(f, 0, t.requireTeacherDirectory)
+		q, args, err := directoryPageQuery(f, 0, t.requireTeacherDirectory)
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
 		// Selectivity differs substantially across departments and categories.
 		// Keep bind parameters, but plan each page for its actual values.
-		return list[catalog.Object](t, q, append([]any{pgx.QueryExecModeExec}, args...)...)
+		return t.queryObjects(q, append([]any{pgx.QueryExecModeExec}, args...)...)
 	}
-	after := "o.id>$3"
+
+	firstTermKey := catalog.FirstTermOrderKeyFor(t.ctx)
+	sb := psql.Select("(catalog.public_object(o.data->'object') || catalog.address_field(o.id)) || CASE WHEN o.kind = 'term' THEN jsonb_build_object('term_order_key', COALESCE(tr.sort_key, 0)) ELSE '{}'::jsonb END").
+		From("catalog.objects o").
+		LeftJoin("catalog.term_orders tr ON tr.id = o.id AND tr.school_id = o.school_id").
+		LeftJoin("catalog.objects parent_class ON parent_class.id = o.class_id AND parent_class.kind = 'class'").
+		LeftJoin("catalog.redirects parent_redirect ON parent_redirect.alias_id = COALESCE(NULLIF(o.term_course_id, ''), parent_class.term_course_id)").
+		LeftJoin("catalog.objects parent_offering ON parent_offering.id = COALESCE(parent_redirect.canonical_id, NULLIF(o.term_course_id, ''), parent_class.term_course_id) AND parent_offering.kind = 'term_course'").
+		Where(sq.Eq{"o.kind": f.Kind}).
+		Where(notRedirectedExpr("o"))
+
+	if !f.IncludeInactive {
+		sb = sb.Where("NOT COALESCE((o.data->'object'->>'inactive')::boolean, false)")
+	}
+	if f.SchoolID != "" {
+		sb = sb.Where(sq.Eq{"o.school_id": f.SchoolID})
+	}
 	order := "o.id"
 	switch f.Kind {
 	case "term":
-		after = "(-COALESCE(tr.sort_key,0),o.id)>(-COALESCE((SELECT sort_key FROM catalog.term_orders WHERE id=catalog.canonical($3) AND school_id=o.school_id),0),$3)"
-		order = "COALESCE(tr.sort_key,0) DESC,o.id"
+		order = "COALESCE(tr.sort_key, 0) DESC, o.id"
+		sb = sb.Where(sq.GtOrEq{"tr.sort_key": firstTermKey})
+		if f.After != "" {
+			prevSortSub := sq.Select("sort_key").From("catalog.term_orders").Where(sq.Expr("id = catalog.canonical(?::text) AND school_id = o.school_id", f.After))
+			prevSQL, prevArgs, err := prevSortSub.ToSql()
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			sb = sb.Where(sq.Expr("(-COALESCE(tr.sort_key, 0), o.id) > (-COALESCE(("+prevSQL+"), 0), ?::text)", append(prevArgs, f.After)...))
+		}
 	case "department":
-		after = "o.department_sort_key>(SELECT prev.department_sort_key FROM catalog.objects prev WHERE prev.id=$3 AND prev.kind='department')"
 		order = "o.department_sort_key"
+		if f.After != "" {
+			prevDeptSub := sq.Select("prev.department_sort_key").From("catalog.objects prev").Where(sq.Eq{"prev.id": f.After, "prev.kind": "department"})
+			sb = sb.Where(prevDeptSub.Prefix("o.department_sort_key > (").Suffix(")"))
+		}
+	default:
+		if f.After != "" {
+			sb = sb.Where(sq.Gt{"o.id": f.After})
+		}
 	}
-	courseTermRelation := ""
-	if f.Kind == "term" && f.CourseID != "" {
-		courseTermRelation = ` OR EXISTS (SELECT 1 FROM catalog.objects tc
-		 WHERE tc.kind='term_course' AND tc.school_id=o.school_id AND catalog.canonical(tc.term_id)=o.id
-		   AND tc.course_id IN (SELECT $5::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$5)
-		   AND NOT COALESCE((tc.data->'object'->>'inactive')::boolean,false))`
+	if f.IDs != nil {
+		sb = sb.Where(sq.Expr("o.id = ANY(?::text[])", f.IDs))
 	}
-	return list[catalog.Object](t, `SELECT (catalog.public_object(o.data->'object') || catalog.address_field(o.id)) || CASE WHEN o.kind='term' THEN jsonb_build_object('term_order_key',COALESCE(tr.sort_key,0)) ELSE '{}'::jsonb END FROM catalog.objects o
- LEFT JOIN catalog.term_orders tr ON tr.id=o.id AND tr.school_id=o.school_id
- LEFT JOIN catalog.objects parent_class ON parent_class.id=o.class_id AND parent_class.kind='class'
- LEFT JOIN catalog.redirects parent_redirect ON parent_redirect.alias_id=COALESCE(NULLIF(o.term_course_id,''),parent_class.term_course_id)
- LEFT JOIN catalog.objects parent_offering ON parent_offering.id=COALESCE(parent_redirect.canonical_id,NULLIF(o.term_course_id,''),parent_class.term_course_id) AND parent_offering.kind='term_course'
- WHERE o.kind=$1 AND NOT EXISTS(SELECT 1 FROM catalog.redirects redirect WHERE redirect.alias_id=o.id) AND ($14 OR NOT COALESCE((o.data->'object'->>'inactive')::boolean,false)) AND ($2='' OR o.school_id=$2) AND ($3='' OR `+after+`)
- AND ($15::text[] IS NULL OR o.id=ANY($15)) AND (o.kind<>'term' OR tr.sort_key>=$16)
- AND ($4='' OR CASE WHEN o.kind='school' AND $4 ~ '^[0-9]+$' THEN
-   o.id=$4 OR o.data->'object'->>'code'=$4
-   OR (length($4)=5 AND ((o.id ~ '^[0-9]{10}$' AND right(o.id,5)=$4)
-     OR (o.data->'object'->>'code' ~ '^[0-9]{10}$' AND right(o.data->'object'->>'code',5)=$4)))
- ELSE catalog.matches_query(o.data->'object',$4) END)
+	if f.Query != "" {
+		if f.Kind == "school" {
+			sb = sb.Where(sq.Expr(`CASE WHEN ?::text ~ '^[0-9]+$' THEN o.id = ?::text OR o.data->'object'->>'code' = ?::text OR (length(?::text) = 5 AND ((o.id ~ '^[0-9]{10}$' AND right(o.id, 5) = ?::text) OR (o.data->'object'->>'code' ~ '^[0-9]{10}$' AND right(o.data->'object'->>'code', 5) = ?::text))) ELSE catalog.matches_query(o.data->'object', ?::text) END`, f.Query, f.Query, f.Query, f.Query, f.Query, f.Query, f.Query))
+		} else {
+			sb = sb.Where(sq.Expr("catalog.matches_query(o.data->'object', ?)", f.Query))
+		}
+	}
 
- AND ($5='' OR o.course_id IN (SELECT $5::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$5) OR (o.kind='course' AND o.id=$5) OR parent_offering.course_id IN (SELECT $5::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$5)`+courseTermRelation+`
-   OR (o.kind='teacher' AND EXISTS(SELECT 1 FROM catalog.objects a JOIN catalog.objects cl ON cl.id=a.class_id JOIN catalog.objects tc ON tc.id=cl.term_course_id
-     JOIN catalog.term_orders offered ON offered.id=catalog.canonical(tc.term_id) AND offered.school_id=tc.school_id
-     WHERE offered.sort_key>=$16 AND NOT COALESCE((tc.data->'object'->>'inactive')::boolean,false) AND NOT COALESCE((cl.data->'object'->>'inactive')::boolean,false)
-     AND NOT COALESCE((a.data->'object'->>'inactive')::boolean,false) AND a.kind='assignment' AND a.teacher_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id) AND tc.course_id IN (SELECT $5::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$5) AND ($7='' OR catalog.canonical(tc.term_id)=catalog.canonical($7)))))
- AND (
-  (o.kind='course' AND EXISTS(
-   SELECT 1 FROM catalog.objects tc LEFT JOIN catalog.objects cl ON cl.term_course_id IN (SELECT tc.id::text WHERE NOT EXISTS(SELECT 1 FROM catalog.redirects WHERE alias_id=tc.id) UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=tc.id) AND cl.kind='class'
-   WHERE tc.kind='term_course' AND tc.course_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id) AND ($7='' OR tc.term_id=$7)
-   AND ($6='' OR COALESCE(NULLIF(cl.department_id,''),NULLIF(tc.department_id,''),o.department_id)=$6)
-   AND ($8='' OR COALESCE(NULLIF(cl.category_id,''),NULLIF(tc.category_id,''),o.category_id)=$8)
-   AND ($9='' OR COALESCE(NULLIF(cl.nature_id,''),NULLIF(tc.nature_id,''),o.nature_id)=$9)
-   AND ($10='' OR EXISTS(SELECT 1 FROM catalog.objects a WHERE a.kind='assignment' AND a.class_id IN (SELECT cl.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=cl.id) AND a.teacher_id IN (SELECT $10::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$10)))))
-  OR (o.kind='course' AND $7='' AND $10='' AND ($6='' OR o.department_id=$6) AND ($8='' OR o.category_id=$8) AND ($9='' OR o.nature_id=$9))
-  OR (o.kind<>'course' AND ($6='' OR o.department_id=$6) AND ($8='' OR o.category_id=$8) AND ($9='' OR o.nature_id=$9)
-   AND ($7='' OR o.term_id=$7 OR (o.kind='term' AND o.id=$7) OR parent_offering.term_id=$7
-     OR (o.kind='teacher' AND EXISTS(SELECT 1 FROM catalog.objects a JOIN catalog.objects cl ON cl.id=a.class_id JOIN catalog.objects tc ON tc.id=cl.term_course_id
-       JOIN catalog.term_orders offered ON offered.id=catalog.canonical(tc.term_id) AND offered.school_id=tc.school_id
-       WHERE offered.sort_key>=$16 AND NOT COALESCE((tc.data->'object'->>'inactive')::boolean,false) AND NOT COALESCE((cl.data->'object'->>'inactive')::boolean,false)
-       AND NOT COALESCE((a.data->'object'->>'inactive')::boolean,false) AND a.kind='assignment' AND a.teacher_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id) AND catalog.canonical(tc.term_id)=catalog.canonical($7) AND ($5='' OR tc.course_id IN (SELECT $5::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$5)))))
-   AND ($10='' OR o.teacher_id IN (SELECT $10::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$10) OR (o.kind='teacher' AND o.id=$10)
-     OR EXISTS(SELECT 1 FROM catalog.objects a JOIN catalog.objects cl ON cl.id=a.class_id
-       WHERE a.kind='assignment' AND a.teacher_id IN (SELECT $10::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$10) AND ((o.kind='class' AND a.class_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id)) OR (o.kind='schedule' AND a.class_id IN (SELECT o.class_id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.class_id)) OR (o.kind='term_course' AND cl.term_course_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id))))))
- )
- AND ($12='' OR o.term_course_id IN (SELECT $12::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$12) OR o.id=$12 OR parent_class.term_course_id IN (SELECT $12::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$12)
-   OR (o.kind='teacher' AND EXISTS(SELECT 1 FROM catalog.objects a JOIN catalog.objects cl ON cl.id=a.class_id WHERE a.kind='assignment' AND a.teacher_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id) AND cl.term_course_id IN (SELECT $12::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$12))))
- AND ($13='' OR o.class_id IN (SELECT $13::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$13) OR o.id=$13
-   OR (o.kind='teacher' AND EXISTS(SELECT 1 FROM catalog.objects a WHERE a.kind='assignment' AND a.teacher_id IN (SELECT o.id::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=o.id) AND a.class_id IN (SELECT $13::text UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$13))))
- `+directoryCandidates(f)+t.teacherVisibility("o")+` ORDER BY `+order+` LIMIT $11`, f.Kind, f.SchoolID, f.After, f.Query, f.CourseID, f.DepartmentID, f.TermID, f.CategoryID, f.NatureID, f.TeacherID, f.Limit+1, f.TermCourseID, f.ClassID, f.IncludeInactive, f.IDs, catalog.FirstTermOrderKeyFor(t.ctx))
+	if f.CourseID != "" {
+		c1, err := colInRedirectParam("o.course_id", f.CourseID)
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		c2, err := colInRedirectParam("parent_offering.course_id", f.CourseID)
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		courseOr := sq.Or{
+			c1,
+			sq.And{sq.Eq{"o.kind": "course"}, sq.Eq{"o.id": f.CourseID}},
+			c2,
+		}
+		if f.Kind == "term" {
+			tcCourseCond, err := colInRedirectParam("tc.course_id", f.CourseID)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			courseOr = append(courseOr, existsSubquery(
+				sq.Select("1").From("catalog.objects tc").
+					Where("tc.kind = 'term_course'").
+					Where("tc.school_id = o.school_id").
+					Where("catalog.canonical(tc.term_id) = o.id").
+					Where(tcCourseCond).
+					Where("NOT COALESCE((tc.data->'object'->>'inactive')::boolean, false)"),
+			))
+		}
+		if f.Kind == "teacher" {
+			teacherRedirect, err := colInRedirectUnion("a.teacher_id", "o.id::text", false)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			tcCourseCond, err := colInRedirectParam("tc.course_id", f.CourseID)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			teacherCourseSub := sq.Select("1").
+				From("catalog.objects a").
+				Join("catalog.objects cl ON cl.id = a.class_id").
+				Join("catalog.objects tc ON tc.id = cl.term_course_id").
+				Join("catalog.term_orders offered ON offered.id = catalog.canonical(tc.term_id) AND offered.school_id = tc.school_id").
+				Where(sq.GtOrEq{"offered.sort_key": firstTermKey}).
+				Where("NOT COALESCE((tc.data->'object'->>'inactive')::boolean, false)").
+				Where("NOT COALESCE((cl.data->'object'->>'inactive')::boolean, false)").
+				Where("NOT COALESCE((a.data->'object'->>'inactive')::boolean, false)").
+				Where("a.kind = 'assignment'").
+				Where(teacherRedirect).
+				Where(tcCourseCond)
+			if f.TermID != "" {
+				teacherCourseSub = teacherCourseSub.Where(sq.Expr("catalog.canonical(tc.term_id) = catalog.canonical(?::text)", f.TermID))
+			}
+			courseOr = append(courseOr, existsSubquery(teacherCourseSub))
+		}
+		sb = sb.Where(courseOr)
+	}
+
+	if f.Kind == "course" {
+		tcSelfSQL, _, err := sq.Select("tc.id::text").Where(notExistsSubquery(sq.Select("1").From("catalog.redirects").Where("alias_id = tc.id"))).ToSql()
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		tcAliasSQL, _, err := sq.Select("alias_id").From("catalog.redirects").Where("canonical_id = tc.id").ToSql()
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		tcCourseRedirect, err := colInRedirectUnion("tc.course_id", "o.id::text", false)
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		courseRelSub := sq.Select("1").
+			From("catalog.objects tc").
+			LeftJoin("catalog.objects cl ON cl.term_course_id IN (" + tcSelfSQL + " UNION " + tcAliasSQL + ") AND cl.kind = 'class'").
+			Where("tc.kind = 'term_course'").
+			Where(tcCourseRedirect)
+		if f.TermID != "" {
+			courseRelSub = courseRelSub.Where(sq.Eq{"tc.term_id": f.TermID})
+		}
+		if f.DepartmentID != "" {
+			courseRelSub = courseRelSub.Where(sq.Expr("COALESCE(NULLIF(cl.department_id, ''), NULLIF(tc.department_id, ''), o.department_id) = ?", f.DepartmentID))
+		}
+		if f.CategoryID != "" {
+			courseRelSub = courseRelSub.Where(sq.Expr("COALESCE(NULLIF(cl.category_id, ''), NULLIF(tc.category_id, ''), o.category_id) = ?", f.CategoryID))
+		}
+		if f.NatureID != "" {
+			courseRelSub = courseRelSub.Where(sq.Expr("COALESCE(NULLIF(cl.nature_id, ''), NULLIF(tc.nature_id, ''), o.nature_id) = ?", f.NatureID))
+		}
+		if f.TeacherID != "" {
+			clRedirect, err := colInRedirectUnion("a.class_id", "cl.id::text", false)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			tRedirect, err := colInRedirectParam("a.teacher_id", f.TeacherID)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			courseRelSub = courseRelSub.Where(existsSubquery(
+				sq.Select("1").From("catalog.objects a").Where("a.kind = 'assignment'").Where(clRedirect).Where(tRedirect),
+			))
+		}
+		courseCond := sq.Or{existsSubquery(courseRelSub)}
+		if f.TermID == "" && f.TeacherID == "" {
+			direct := sq.And{sq.Expr("TRUE")}
+			if f.DepartmentID != "" {
+				direct = append(direct, sq.Eq{"o.department_id": f.DepartmentID})
+			}
+			if f.CategoryID != "" {
+				direct = append(direct, sq.Eq{"o.category_id": f.CategoryID})
+			}
+			if f.NatureID != "" {
+				direct = append(direct, sq.Eq{"o.nature_id": f.NatureID})
+			}
+			courseCond = append(courseCond, direct)
+		}
+		sb = sb.Where(courseCond)
+	} else {
+		if f.DepartmentID != "" {
+			sb = sb.Where(sq.Eq{"o.department_id": f.DepartmentID})
+		}
+		if f.CategoryID != "" {
+			sb = sb.Where(sq.Eq{"o.category_id": f.CategoryID})
+		}
+		if f.NatureID != "" {
+			sb = sb.Where(sq.Eq{"o.nature_id": f.NatureID})
+		}
+		if f.TermID != "" {
+			termOr := sq.Or{
+				sq.Eq{"o.term_id": f.TermID},
+				sq.And{sq.Eq{"o.kind": "term"}, sq.Eq{"o.id": f.TermID}},
+				sq.Eq{"parent_offering.term_id": f.TermID},
+			}
+			if f.Kind == "teacher" {
+				teacherRedirect, err := colInRedirectUnion("a.teacher_id", "o.id::text", false)
+				if err != nil {
+					return nil, catalog.ErrUnavailable
+				}
+				teacherTermSub := sq.Select("1").
+					From("catalog.objects a").
+					Join("catalog.objects cl ON cl.id = a.class_id").
+					Join("catalog.objects tc ON tc.id = cl.term_course_id").
+					Join("catalog.term_orders offered ON offered.id = catalog.canonical(tc.term_id) AND offered.school_id = tc.school_id").
+					Where(sq.GtOrEq{"offered.sort_key": firstTermKey}).
+					Where("NOT COALESCE((tc.data->'object'->>'inactive')::boolean, false)").
+					Where("NOT COALESCE((cl.data->'object'->>'inactive')::boolean, false)").
+					Where("NOT COALESCE((a.data->'object'->>'inactive')::boolean, false)").
+					Where("a.kind = 'assignment'").
+					Where(teacherRedirect).
+					Where(sq.Expr("catalog.canonical(tc.term_id) = catalog.canonical(?::text)", f.TermID))
+				if f.CourseID != "" {
+					tcCourseCond, err := colInRedirectParam("tc.course_id", f.CourseID)
+					if err != nil {
+						return nil, catalog.ErrUnavailable
+					}
+					teacherTermSub = teacherTermSub.Where(tcCourseCond)
+				}
+				termOr = append(termOr, existsSubquery(teacherTermSub))
+			}
+			sb = sb.Where(termOr)
+		}
+		if f.TeacherID != "" {
+			tRedirect, err := colInRedirectParam("o.teacher_id", f.TeacherID)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			aTeacherRedirect, err := colInRedirectParam("a.teacher_id", f.TeacherID)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			classIDRedirect, err := colInRedirectUnion("a.class_id", "o.id::text", false)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			schedClassRedirect, err := colInRedirectUnion("a.class_id", "o.class_id::text", false)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			tcIDRedirect, err := colInRedirectUnion("cl.term_course_id", "o.id::text", false)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			assignSub := sq.Select("1").
+				From("catalog.objects a").
+				Join("catalog.objects cl ON cl.id = a.class_id").
+				Where("a.kind = 'assignment'").
+				Where(aTeacherRedirect).
+				Where(sq.Or{
+					sq.And{sq.Eq{"o.kind": "class"}, classIDRedirect},
+					sq.And{sq.Eq{"o.kind": "schedule"}, schedClassRedirect},
+					sq.And{sq.Eq{"o.kind": "term_course"}, tcIDRedirect},
+				})
+			sb = sb.Where(sq.Or{
+				tRedirect,
+				sq.And{sq.Eq{"o.kind": "teacher"}, sq.Eq{"o.id": f.TeacherID}},
+				existsSubquery(assignSub),
+			})
+		}
+	}
+
+	if f.TermCourseID != "" {
+		tc1, err := colInRedirectParam("o.term_course_id", f.TermCourseID)
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		tc2, err := colInRedirectParam("parent_class.term_course_id", f.TermCourseID)
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		tcOr := sq.Or{tc1, sq.Eq{"o.id": f.TermCourseID}, tc2}
+		if f.Kind == "teacher" {
+			aTeacherRedirect, err := colInRedirectUnion("a.teacher_id", "o.id::text", false)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			clTCRedirect, err := colInRedirectParam("cl.term_course_id", f.TermCourseID)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			tcOr = append(tcOr, existsSubquery(
+				sq.Select("1").From("catalog.objects a").
+					Join("catalog.objects cl ON cl.id = a.class_id").
+					Where("a.kind = 'assignment'").
+					Where(aTeacherRedirect).
+					Where(clTCRedirect),
+			))
+		}
+		sb = sb.Where(tcOr)
+	}
+
+	if f.ClassID != "" {
+		cl1, err := colInRedirectParam("o.class_id", f.ClassID)
+		if err != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		clOr := sq.Or{cl1, sq.Eq{"o.id": f.ClassID}}
+		if f.Kind == "teacher" {
+			aTeacherRedirect, err := colInRedirectUnion("a.teacher_id", "o.id::text", false)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			aClassRedirect, err := colInRedirectParam("a.class_id", f.ClassID)
+			if err != nil {
+				return nil, catalog.ErrUnavailable
+			}
+			clOr = append(clOr, existsSubquery(
+				sq.Select("1").From("catalog.objects a").
+					Where("a.kind = 'assignment'").
+					Where(aTeacherRedirect).
+					Where(aClassRedirect),
+			))
+		}
+		sb = sb.Where(clOr)
+	}
+
+	var err error
+	sb, err = applyDirectoryCandidates(sb, f)
+	if err != nil {
+		return nil, catalog.ErrUnavailable
+	}
+	if vis := teacherVisibilityExpr("o", t.requireTeacherDirectory); vis != nil {
+		sb = sb.Where(vis)
+	}
+	sb = sb.OrderBy(order).Limit(uint64(f.Limit + 1))
+
+	query, args, err := sb.ToSql()
+	if err != nil {
+		return nil, catalog.ErrUnavailable
+	}
+	return t.queryObjects(query, args...)
 }
 
 func (t *transaction) Lookup(ids []string) ([]catalog.Object, error) {
@@ -114,19 +406,17 @@ func (t *transaction) Lookup(ids []string) ([]catalog.Object, error) {
 		return t.projectedLookup(ids, true)
 	}
 	if catalog.TeacherMaintenanceRead(t.ctx) {
-		return list[catalog.Object](t, `SELECT item FROM (
- SELECT requested.id AS sort_id, (catalog.public_object(o.data->'object') || catalog.address_field(o.id)) || CASE WHEN o.kind='term' THEN jsonb_build_object('term_order_key',COALESCE(tr.sort_key,0)) ELSE '{}'::jsonb END || CASE WHEN o.id<>requested.id THEN jsonb_build_object('id',requested.id,'canonical_id',o.id) ELSE '{}'::jsonb END AS item
- FROM unnest($1::text[]) requested(id) JOIN catalog.objects o ON o.id=catalog.canonical(requested.id) LEFT JOIN catalog.term_orders tr ON tr.id=o.id AND tr.school_id=o.school_id WHERE true`+t.teacherVisibility("o")+`
- UNION ALL
- SELECT requested.id AS sort_id, o.data || catalog.address_field(o.id) || CASE WHEN o.id<>requested.id THEN jsonb_build_object('id',requested.id,'canonical_id',o.id) ELSE '{}'::jsonb END AS item
- FROM catalog.projection_heads h CROSS JOIN unnest($1::text[]) requested(id)
- LEFT JOIN catalog.projection_aliases a ON a.version=h.version AND a.alias_id=requested.id
- JOIN catalog.projection_objects o ON o.version=h.version AND o.id=COALESCE(a.canonical_id,requested.id)
- WHERE NOT EXISTS(SELECT 1 FROM catalog.objects src WHERE src.id=catalog.canonical(requested.id))
-   AND NOT EXISTS(SELECT 1 FROM catalog.objects src WHERE src.id=o.id)
-) combined ORDER BY sort_id`, ids)
+		rows, err := t.q.LookupObjectsMaintenance(t.ctx, db.LookupObjectsMaintenanceParams{
+			Column1: ids,
+			Column2: t.requireTeacherDirectory,
+		})
+		return decodeMany[catalog.Object](rows, err)
 	}
-	return list[catalog.Object](t, `SELECT (catalog.public_object(o.data->'object') || catalog.address_field(o.id)) || CASE WHEN o.kind='term' THEN jsonb_build_object('term_order_key',COALESCE(tr.sort_key,0)) ELSE '{}'::jsonb END || CASE WHEN o.id<>requested.id THEN jsonb_build_object('id',requested.id,'canonical_id',o.id) ELSE '{}'::jsonb END FROM unnest($1::text[]) requested(id) JOIN catalog.objects o ON o.id=catalog.canonical(requested.id) LEFT JOIN catalog.term_orders tr ON tr.id=o.id AND tr.school_id=o.school_id WHERE true`+t.teacherVisibility("o")+` ORDER BY requested.id`, ids)
+	rows, err := t.q.LookupObjectsSource(t.ctx, db.LookupObjectsSourceParams{
+		Column1: ids,
+		Column2: t.requireTeacherDirectory,
+	})
+	return decodeMany[catalog.Object](rows, err)
 }
 
 func (t *transaction) Summary(object catalog.Object) (catalog.Summary, error) {
@@ -134,8 +424,8 @@ func (t *transaction) Summary(object catalog.Object) (catalog.Summary, error) {
 		return t.projectedSummary(object)
 	}
 	if catalog.TeacherMaintenanceRead(t.ctx) {
-		var inSource bool
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.objects WHERE id=catalog.canonical($1))`, object.ID).Scan(&inSource); err != nil {
+		inSource, err := t.q.ObjectExistsCanonical(t.ctx, object.ID)
+		if err != nil {
 			return catalog.Summary{}, safe(err)
 		}
 		if !inSource {
@@ -168,22 +458,32 @@ func (t *transaction) Summary(object catalog.Object) (catalog.Summary, error) {
 	if object.CanonicalID != "" {
 		id = object.CanonicalID
 	}
-	query := summaryCourseSQL
-	if object.Kind == "teacher" {
-		query = summaryTeacherSQL
-	}
-	if t.requireTeacherDirectory {
-		query = strings.ReplaceAll(query, "count(DISTINCT catalog.canonical(a.teacher_id))", "count(DISTINCT CASE WHEN EXISTS(SELECT 1 FROM catalog.objects teacher WHERE teacher.id=catalog.canonical(a.teacher_id) AND "+markedTeacherSQL("teacher")+") THEN catalog.canonical(a.teacher_id) END)")
-	}
-	if object.Kind == "course" || object.Kind == "teacher" {
-		err = t.tx.QueryRowContext(t.ctx, query, id).Scan(&out.CourseCount, &out.TeacherCount, &out.OfferingCount)
-	}
-
-	if err != nil {
-		return out, safe(err)
+	if object.Kind == "course" {
+		counts, err := t.q.GetSummaryCourseCounts(t.ctx, db.GetSummaryCourseCountsParams{
+			Column1: id,
+			Column2: t.requireTeacherDirectory,
+		})
+		if err != nil {
+			return out, safe(err)
+		}
+		out.CourseCount = int(counts.CourseCount)
+		out.TeacherCount = int(counts.TeacherCount)
+		out.OfferingCount = int(counts.OfferingCount)
+	} else if object.Kind == "teacher" {
+		counts, err := t.q.GetSummaryTeacherCounts(t.ctx, db.GetSummaryTeacherCountsParams{
+			Column1: id,
+			Column2: t.requireTeacherDirectory,
+		})
+		if err != nil {
+			return out, safe(err)
+		}
+		out.CourseCount = int(counts.CourseCount)
+		out.TeacherCount = int(counts.TeacherCount)
+		out.OfferingCount = int(counts.OfferingCount)
 	}
 	if object.Kind == "course" {
-		refs, err = list[catalog.Object](t, summaryClassificationsSQL, id)
+		rawRefs, err := t.q.ListSummaryClassifications(t.ctx, id)
+		refs, err = decodeMany[catalog.Object](rawRefs, err)
 		if err != nil {
 			return out, err
 		}
@@ -197,12 +497,17 @@ func (t *transaction) Summary(object catalog.Object) (catalog.Summary, error) {
 				out.Natures = append(out.Natures, ref)
 			}
 		}
-		out.Teachers, err = list[catalog.Reference](t, summaryCourseTeachersSQL+t.teacherVisibility("teacher")+` ORDER BY teacher.id LIMIT 20`, id)
+		rawTeachers, err := t.q.ListSummaryCourseTeachers(t.ctx, db.ListSummaryCourseTeachersParams{
+			Column1: id,
+			Column2: t.requireTeacherDirectory,
+		})
+		out.Teachers, err = decodeMany[catalog.Reference](rawTeachers, err)
 		if err != nil {
 			return out, err
 		}
 	} else if object.Kind == "teacher" {
-		out.Courses, err = list[catalog.Reference](t, summaryTeacherCoursesSQL, id)
+		rawCourses, err := t.q.ListSummaryTeacherCourses(t.ctx, id)
+		out.Courses, err = decodeMany[catalog.Reference](rawCourses, err)
 		if err != nil {
 			return out, err
 		}
@@ -211,92 +516,13 @@ func (t *transaction) Summary(object catalog.Object) (catalog.Summary, error) {
 }
 
 func (t *transaction) OwnScheduleMeetings(owner, school string, ids []string, limit, through int) ([]catalog.EnrollmentMeeting, error) {
-	return list[catalog.EnrollmentMeeting](t, ownScheduleMeetingsSQL, owner, ids, limit, school, through, catalog.FirstTermOrderKeyFor(t.ctx))
+	rows, err := t.q.ListOwnScheduleMeetings(t.ctx, db.ListOwnScheduleMeetingsParams{
+		Subject:  owner,
+		Column2:  ids,
+		Limit:    int32(limit),
+		SchoolID: school,
+		Column5:  int32(through),
+		Column6:  int32(catalog.FirstTermOrderKeyFor(t.ctx)),
+	})
+	return decodeMany[catalog.EnrollmentMeeting](rows, err)
 }
-
-// Resolve only the requested owner's classes before joining schedule rows.
-// Materialize the bounded meeting set once before matching enrollments. This
-// avoids repeating a scan for duplicate classes under skewed statistics; the
-// class-id predicate remains indexable. Alias expansion preserves old links.
-const ownScheduleMeetingsSQL = `WITH owned AS MATERIALIZED (
- SELECT en.id,en.school_id,catalog.canonical(COALESCE(en.data->>'class_id','')) AS class_id
- FROM catalog.enrollments en JOIN catalog.term_orders tr ON tr.id=catalog.canonical(en.term_id) AND tr.school_id=en.school_id
- WHERE en.subject=$1 AND en.id=ANY($2::text[]) AND en.active AND en.school_id=$4 AND tr.sort_key BETWEEN $6 AND $5
-), class_keys AS MATERIALIZED (
- SELECT id,school_id,class_id FROM owned WHERE class_id<>''
- UNION
- SELECT en.id,en.school_id,r.alias_id FROM owned en JOIN catalog.redirects r ON r.canonical_id=en.class_id
-), class_ids AS MATERIALIZED (
- SELECT DISTINCT class_id FROM class_keys
-), meetings AS MATERIALIZED (
- SELECT o.id,o.class_id,o.school_id,o.data FROM catalog.objects o
- WHERE o.kind='schedule' AND o.class_id=ANY(ARRAY(SELECT class_id FROM class_ids))
- AND EXISTS(SELECT 1 FROM class_keys en WHERE en.class_id=o.class_id AND en.school_id=o.school_id)
- AND NOT COALESCE((o.data->'object'->>'inactive')::boolean,false)
- LIMIT $3
-)
-SELECT jsonb_build_object('EnrollmentID',en.id,'Meeting',
- jsonb_build_object('id',o.id,'time_text',COALESCE(o.data->'object'->>'time_text',''),
- 'location',COALESCE(o.data->'object'->>'location',''),'schedule_time',o.data->'object'->'schedule_time'))
-FROM class_keys en JOIN meetings o ON o.class_id=en.class_id AND o.school_id=en.school_id
-ORDER BY en.id,o.id LIMIT $3`
-
-// Merges preserve original records and their foreign keys. Expand the target's
-// alias set first, then join those keys directly so relation indexes remain
-// usable. Canonicalization is needed only for the resulting aggregate values.
-const summaryCourseSQL = `WITH course_ids AS (
- SELECT $1::text AS id UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$1
-)
-SELECT count(DISTINCT catalog.canonical(tc.course_id)), count(DISTINCT catalog.canonical(a.teacher_id)), count(DISTINCT catalog.canonical(tc.id))
-FROM catalog.objects tc
-LEFT JOIN catalog.objects cl ON cl.term_course_id=tc.id AND cl.kind='class'
-LEFT JOIN catalog.objects a ON a.class_id=cl.id AND a.kind='assignment'
-WHERE tc.kind='term_course' AND tc.course_id IN (SELECT id FROM course_ids)`
-
-const summaryTeacherSQL = `WITH teacher_ids AS (
- SELECT $1::text AS id UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$1
-)
-SELECT count(DISTINCT catalog.canonical(tc.course_id)), count(DISTINCT catalog.canonical(a.teacher_id)), count(DISTINCT catalog.canonical(tc.id))
-FROM catalog.objects a
-JOIN catalog.objects cl ON cl.id=a.class_id AND cl.kind='class'
-JOIN catalog.objects tc ON tc.id=cl.term_course_id AND tc.kind='term_course'
-WHERE a.kind='assignment' AND a.teacher_id IN (SELECT id FROM teacher_ids)`
-
-const summaryClassificationsSQL = `WITH course_ids AS (
- SELECT $1::text AS id UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$1
-), related AS (
- SELECT category_id,nature_id FROM catalog.objects WHERE id IN (SELECT id FROM course_ids)
- UNION SELECT tc.category_id,tc.nature_id FROM catalog.objects tc WHERE tc.kind='term_course' AND tc.course_id IN (SELECT id FROM course_ids)
- UNION SELECT cl.category_id,cl.nature_id FROM catalog.objects cl JOIN catalog.objects tc ON tc.id=cl.term_course_id AND tc.kind='term_course'
- WHERE cl.kind='class' AND tc.course_id IN (SELECT id FROM course_ids)
-), identifiers AS (
- SELECT category_id AS id,'category' AS kind FROM related
- UNION SELECT nature_id AS id,'nature' AS kind FROM related
-)
-SELECT o.data->'object' FROM identifiers r JOIN catalog.objects o ON o.id=r.id AND o.kind=r.kind ORDER BY o.id LIMIT 1001`
-
-const summaryCourseTeachersSQL = `WITH course_ids AS (
- SELECT $1::text AS id UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$1
-), teacher_ids AS (
- SELECT DISTINCT catalog.canonical(a.teacher_id) AS id
- FROM catalog.objects tc
- JOIN catalog.objects cl ON cl.term_course_id=tc.id AND cl.kind='class'
- JOIN catalog.objects a ON a.class_id=cl.id AND a.kind='assignment'
- WHERE tc.kind='term_course' AND tc.course_id IN (SELECT id FROM course_ids)
-)
-SELECT jsonb_build_object('id',teacher.id,'canonical_id',teacher.id,'kind','teacher','name',teacher.name) || catalog.address_field(teacher.id)
-FROM teacher_ids r JOIN catalog.objects teacher ON teacher.id=r.id AND teacher.kind='teacher'
-WHERE NOT COALESCE((teacher.data->'object'->>'inactive')::boolean,false)`
-
-const summaryTeacherCoursesSQL = `WITH teacher_ids AS (
- SELECT $1::text AS id UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=$1
-), course_ids AS (
- SELECT DISTINCT catalog.canonical(tc.course_id) AS id
- FROM catalog.objects a
- JOIN catalog.objects cl ON cl.id=a.class_id AND cl.kind='class'
- JOIN catalog.objects tc ON tc.id=cl.term_course_id AND tc.kind='term_course'
- WHERE a.kind='assignment' AND a.teacher_id IN (SELECT id FROM teacher_ids)
-)
-SELECT jsonb_build_object('id',course.id,'canonical_id',course.id,'kind','course','name',course.name) || catalog.address_field(course.id)
-FROM course_ids r JOIN catalog.objects course ON course.id=r.id AND course.kind='course'
-WHERE NOT COALESCE((course.data->'object'->>'inactive')::boolean,false) ORDER BY course.id LIMIT 20`

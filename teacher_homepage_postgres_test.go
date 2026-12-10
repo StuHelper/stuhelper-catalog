@@ -272,7 +272,7 @@ func TestTeacherHomepagePostgresDecisionAtomicity(t *testing.T) {
 	bind := teacherHomepageDecision("bind", "legacy", 0)
 	const key = "same-bind"
 
-	_, err := migration.Exec(`CREATE FUNCTION catalog.reject_homepage_decision_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+	_, err := migration.Exec(context.Background(), `CREATE FUNCTION catalog.reject_homepage_decision_audit() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN RAISE EXCEPTION 'synthetic decision audit failure'; END $$;
  CREATE TRIGGER reject_homepage_decision_audit BEFORE INSERT ON catalog.audit FOR EACH ROW
  WHEN (NEW.audit_action='catalog.teacher-sites.decision-bind.v1')
@@ -293,13 +293,13 @@ func TestTeacherHomepagePostgresDecisionAtomicity(t *testing.T) {
 	if report, err := s.FlushPendingProjection(ctx, p, "school"); err != nil || report != nil {
 		t.Fatalf("audit failure queued a projection rebuild: %+v %v", report, err)
 	}
-	if _, err := migration.Exec(`DROP TRIGGER reject_homepage_decision_audit ON catalog.audit`); err != nil {
+	if _, err := migration.Exec(context.Background(), `DROP TRIGGER reject_homepage_decision_audit ON catalog.audit`); err != nil {
 		t.Fatal(err)
 	}
 
 	// Independent service instances must share the database lock and return the same receipt.
 	repo := s.Repo.(*postgres.Repository)
-	other := &c.Service{Repo: &postgres.Repository{DB: repo.DB, RequireTeacherDirectory: true, RequireDirectoryProjection: true}}
+	other := &c.Service{Repo: &postgres.Repository{Pool: repo.Pool, RequireTeacherDirectory: true, RequireDirectoryProjection: true}}
 	const callers = 6
 	var revisions [callers]int64
 	var wg sync.WaitGroup
@@ -328,7 +328,7 @@ func TestTeacherHomepagePostgresDecisionAtomicity(t *testing.T) {
 		t.Fatalf("manually bound site remains in the current review queue: %+v %v", pending, err)
 	}
 	var audits int
-	if err := repo.DB.QueryRowContext(ctx, `SELECT count(*) FROM catalog.audit
+	if err := repo.Pool.QueryRow(ctx, `SELECT count(*) FROM catalog.audit
  WHERE audit_action='catalog.teacher-sites.decision-bind.v1' AND result='success' AND audit_actor=$1 AND audit_school='school'`,
 		p.Subject).Scan(&audits); err != nil || audits != 1 {
 		t.Fatalf("successful binding audit count: %d %v", audits, err)

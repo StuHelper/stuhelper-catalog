@@ -221,7 +221,7 @@ func TestCourseNamesMigrateWithoutLosingDepartmentAliasesOrNewWrites(t *testing.
 	}
 	repo := s.Repo.(*postgres.Repository)
 	var count int
-	if err := repo.DB.QueryRow(`SELECT count(*) FROM catalog.enrollments`).Scan(&count); err != nil || count != 2 {
+	if err := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.enrollments`).Scan(&count); err != nil || count != 2 {
 		t.Fatal(count, err)
 	}
 	department, err := s.Get(ctx, "dept")

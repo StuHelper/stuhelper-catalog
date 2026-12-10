@@ -59,8 +59,20 @@ func (s *Service) readScope(ctx context.Context, p Principal, requested string) 
 	return school, nil
 }
 func (s *Service) readObject(ctx context.Context, p Principal, id string) (Object, error) {
+	school, e := s.readScope(ctx, p, "")
+	if e != nil {
+		return Object{}, e
+	}
+	_, _, floor, e := s.StartTermCutoff(ctx, school)
+	if e != nil {
+		return Object{}, e
+	}
+	return s.readObjectInSchool(ctx, school, floor, id)
+}
+
+func (s *Service) readObjectInSchool(ctx context.Context, school string, floor int, id string) (Object, error) {
 	var out Object
-	err := s.readPublicObject(ctx, p, id, false, func(_ Transaction, object Object) error {
+	err := s.readPublicObjectInSchool(ctx, school, floor, id, false, func(_ Transaction, object Object) error {
 		out = object
 		return nil
 	})
@@ -72,12 +84,16 @@ func (s *Service) readPublicObject(ctx context.Context, p Principal, id string, 
 	if e != nil {
 		return e
 	}
-	if !ValidID(id) {
-		return ErrInput
-	}
 	_, _, floor, e := s.StartTermCutoff(ctx, school)
 	if e != nil {
 		return e
+	}
+	return s.readPublicObjectInSchool(ctx, school, floor, id, consistent, read)
+}
+
+func (s *Service) readPublicObjectInSchool(ctx context.Context, school string, floor int, id string, consistent bool, read func(Transaction, Object) error) error {
+	if !ValidID(id) {
+		return ErrInput
 	}
 	ctx = WithFirstTermOrderKey(ctx, floor)
 	return s.Repo.Transaction(ctx, func(t Transaction) error {
@@ -151,6 +167,10 @@ func (s *Service) ReadLookup(ctx context.Context, p Principal, ids []string) (Lo
 	if e != nil {
 		return Lookup{}, e
 	}
+	return s.readLookupInSchool(ctx, school, floor, ids)
+}
+
+func (s *Service) readLookupInSchool(ctx context.Context, school string, floor int, ids []string) (Lookup, error) {
 	ctx = WithFirstTermOrderKey(ctx, floor)
 	out, e := s.Lookup(ctx, ids)
 	if e != nil {
@@ -207,8 +227,30 @@ func (s *Service) ReadSummaryWithTeacherHomepage(ctx context.Context, p Principa
 }
 
 func (s *Service) readSummary(ctx context.Context, p Principal, id string, homepage bool) (PublicSummary, error) {
+	out, err := s.loadPublicSummary(ctx, p, id, homepage)
+	if err != nil {
+		return PublicSummary{}, err
+	}
+	s.recordView(ctx, p, out.Object)
+	s.recordRecentCourse(ctx, p, out.Object)
+	return out, nil
+}
+
+func (s *Service) loadPublicSummary(ctx context.Context, p Principal, id string, homepage bool) (PublicSummary, error) {
+	school, e := s.readScope(ctx, p, "")
+	if e != nil {
+		return PublicSummary{}, e
+	}
+	_, _, floor, e := s.StartTermCutoff(ctx, school)
+	if e != nil {
+		return PublicSummary{}, e
+	}
+	return s.loadPublicSummaryInSchool(ctx, school, floor, id, homepage)
+}
+
+func (s *Service) loadPublicSummaryInSchool(ctx context.Context, school string, floor int, id string, homepage bool) (PublicSummary, error) {
 	var summary Summary
-	e := s.readPublicObject(ctx, p, id, homepage, func(t Transaction, object Object) error {
+	e := s.readPublicObjectInSchool(ctx, school, floor, id, homepage, func(t Transaction, object Object) error {
 		if object.Kind != "course" && object.Kind != "teacher" {
 			return ErrInput
 		}
@@ -229,8 +271,6 @@ func (s *Service) readSummary(ctx context.Context, p Principal, id string, homep
 	if dept != nil && dept.Inactive {
 		dept = nil
 	}
-	s.recordView(ctx, p, summary.Object)
-	s.recordRecentCourse(ctx, p, summary.Object)
 	courses := summary.Courses
 	if courses == nil {
 		courses = []Reference{}

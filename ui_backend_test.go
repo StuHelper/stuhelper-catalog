@@ -310,7 +310,7 @@ func TestUIDirectoryNatureFacetsMultiSelectAndCreditsRange(t *testing.T) {
 
 			if projected {
 				// A selection published before nature membership was added remains readable.
-				_, err := repo.DB.Exec(`UPDATE catalog.projection_selections SET data=jsonb_set(data,'{candidates}',
+				_, err := repo.Pool.Exec(context.Background(), `UPDATE catalog.projection_selections SET data=jsonb_set(data,'{candidates}',
  (SELECT jsonb_agg(candidate-'natures' ORDER BY ordinal) FROM jsonb_array_elements(data->'candidates') WITH ORDINALITY AS c(candidate,ordinal)))
  WHERE kind='course'`)
 				if err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
 )
 
 // InlineTeacherImages keeps publication and the existing bytea write atomic.
@@ -28,24 +29,33 @@ func (t *transaction) imageStore() c.TeacherImageStorage {
 
 func (t *transaction) loadImageBytes(k c.TeacherImageKey) ([]byte, error) {
 	return t.imageStore().Read(t.ctx, k, func() ([]byte, error) {
-		var query string
-		args := []any{k.School, k.OwnerID, k.Digest}
+		var data []byte
+		var err error
 		switch k.Kind {
 		case c.BodyImageObject:
-			query = "SELECT data FROM catalog.teacher_homepage_body_images WHERE image_id=$1"
-			args = []any{k.Digest}
+			data, err = t.q.LoadBodyImageInlineData(t.ctx, k.Digest)
 		case c.SitePortrait:
-			query = "SELECT data FROM catalog.teacher_homepage_photos WHERE school_id=$1 AND site_id=$2 AND photo_id=$3"
+			data, err = t.q.LoadSitePortraitInlineData(t.ctx, db.LoadSitePortraitInlineDataParams{
+				SchoolID: k.School,
+				SiteID:   k.OwnerID,
+				PhotoID:  k.Digest,
+			})
 		case c.OverridePortrait:
-			query = "SELECT data FROM catalog.teacher_homepage_override_photos WHERE school_id=$1 AND teacher_id=$2 AND photo_id=$3"
+			data, err = t.q.LoadOverridePortraitInlineData(t.ctx, db.LoadOverridePortraitInlineDataParams{
+				SchoolID:  k.School,
+				TeacherID: k.OwnerID,
+				PhotoID:   k.Digest,
+			})
 		case c.RequestPortrait:
-			query = `SELECT p.data FROM catalog.teacher_homepage_request_photos p JOIN catalog.teacher_homepage_requests r ON r.id=p.request_id
- WHERE r.school_id=$1 AND p.request_id=$2 AND p.photo_id=$3`
+			data, err = t.q.LoadRequestPortraitInlineData(t.ctx, db.LoadRequestPortraitInlineDataParams{
+				SchoolID:  k.School,
+				RequestID: k.OwnerID,
+				PhotoID:   k.Digest,
+			})
 		default:
 			return nil, c.ErrInput
 		}
-		var data []byte
-		if err := t.tx.QueryRowContext(t.ctx, query, args...).Scan(&data); err != nil {
+		if err != nil {
 			return nil, safe(err)
 		}
 		if len(data) == 0 {

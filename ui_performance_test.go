@@ -46,21 +46,21 @@ func directoryScaleMetrics() uiScaleMetrics {
 func TestUIDirectoryProductionScale(t *testing.T) {
 	repo, admin := database(t)
 	ctx := context.Background()
-	if _, err := admin.Exec(directoryScaleSeed); err != nil {
+	if _, err := admin.Exec(context.Background(), directoryScaleSeed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(`INSERT INTO catalog.teacher_directory(teacher_id,school_id,teaching,updated_at) SELECT id,school_id,true,clock_timestamp() FROM catalog.objects WHERE kind='teacher' AND right(id,1)<>'0'`); err != nil {
+	if _, err := admin.Exec(context.Background(), `INSERT INTO catalog.teacher_directory(teacher_id,school_id,teaching,updated_at) SELECT id,school_id,true,clock_timestamp() FROM catalog.objects WHERE kind='teacher' AND right(id,1)<>'0'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := postgres.Migrate(ctx, admin); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(`ANALYZE catalog.teacher_directory`); err != nil {
+	if _, err := admin.Exec(context.Background(), `ANALYZE catalog.teacher_directory`); err != nil {
 		t.Fatal(err)
 	}
 	metrics := directoryScaleMetrics()
 	repo.RequireTeacherDirectory = true
-	repo.DB.SetMaxOpenConns(3)
+	limitPoolConns(t, repo, 3)
 	s := &c.Service{Repo: repo, ReadAccess: uiScaleAccess{}, DirectoryMetrics: metrics}
 	p := c.Principal{Subject: "synthetic-benchmark-reader"}
 	for _, tc := range []struct{ name, kind, sort, department, category, teacher, query string }{{"hot", "course", "hot", "", "", "", ""}, {"name", "course", "name", "", "", "", ""}, {"recommended", "course", "recommend", "", "", "", ""}, {"reviews", "course", "reviews", "", "", "", ""}, {"department-category", "course", "hot", "department-000003", "category-000003", "", ""}, {"short-search", "course", "hot", "", "", "", "学"}, {"teacher-filter", "course", "hot", "", "", "teacher-000003", ""}, {"marked-teachers", "teacher", "hot", "", "", "", ""}, {"teacher-department", "teacher", "reviews", "department-000003", "", "", ""}} {

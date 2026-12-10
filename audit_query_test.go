@@ -2,10 +2,10 @@ package catalog_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 
 	a "github.com/StuHelper/stuhelper-catalog/auditquery"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"strings"
 	"testing"
@@ -17,11 +17,10 @@ func TestPublicAuditQuery(t *testing.T) {
 	ctx := context.Background()
 	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
 	put := func(tx interface {
-		ExecContext(context.Context, string, ...any) (sql.Result, error)
-		QueryRowContext(context.Context, string, ...any) *sql.Row
+		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	}, id, school string, when time.Time) string {
 		t.Helper()
-		_, e := tx.ExecContext(ctx, `INSERT INTO catalog.audit(id,audit_actor,audit_target,audit_action,audit_school,audit_time,data) VALUES($1,'actor','target','changed',$3,$2,jsonb_build_object('secret','DO_NOT_EXPOSE'))`, id, when.Format(time.RFC3339Nano), school)
+		_, e := tx.Exec(ctx, `INSERT INTO catalog.audit(id,audit_actor,audit_target,audit_action,audit_school,audit_time,data) VALUES($1,'actor','target','changed',$3,$2,jsonb_build_object('secret','DO_NOT_EXPOSE'))`, id, when.Format(time.RFC3339Nano), school)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -30,11 +29,11 @@ func TestPublicAuditQuery(t *testing.T) {
 	first := put(db, "a", "school", at)
 	second := put(db, "b", "school", at)
 	put(db, "c", "other", at.Add(-time.Minute))
-	late, e := db.Begin()
+	late, e := db.Begin(ctx)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer late.Rollback()
+	defer func() { _ = late.Rollback(ctx) }()
 	put(late, "late", "school", at.Add(-time.Second))
 	q := a.Request{Scopes: []a.Scope{{School: "*", Group: "*", Module: "catalog"}}, Until: at.Add(time.Hour), Limit: 1}
 	page, e := repo.ReadAudit(ctx, q)
@@ -49,7 +48,7 @@ func TestPublicAuditQuery(t *testing.T) {
 	if strings.Contains(string(raw), "DO_NOT_EXPOSE") {
 		t.Fatal("private data exposed")
 	}
-	if e = late.Commit(); e != nil {
+	if e = late.Commit(ctx); e != nil {
 		t.Fatal(e)
 	}
 	put(db, "backdated", "school", at.Add(-time.Second))
@@ -128,7 +127,7 @@ func TestPublicAuditQuery(t *testing.T) {
 	}
 	q.Scopes = []a.Scope{{School: "*", Group: "*", Module: "catalog"}}
 	q.Snapshot = page.Snapshot
-	if _, e = db.Exec(`UPDATE catalog.audit SET reason='catalog.merge',result='success'`); e != nil {
+	if _, e = db.Exec(context.Background(), `UPDATE catalog.audit SET reason='catalog.merge',result='success'`); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = repo.ReadAudit(ctx, q); e == nil {
@@ -139,7 +138,7 @@ func TestPublicAuditQuery(t *testing.T) {
 	if e != nil || len(summary.Records) != 2 || summary.Records[0].Reason != "catalog.merge" || summary.Records[0].Result != "success" {
 		t.Fatal(summary, e)
 	}
-	if _, e = db.Exec(`UPDATE catalog.audit SET reason='identity@example.invalid private content'`); e != nil {
+	if _, e = db.Exec(context.Background(), `UPDATE catalog.audit SET reason='identity@example.invalid private content'`); e != nil {
 		t.Fatal(e)
 	}
 	q.Snapshot = ""
@@ -148,7 +147,7 @@ func TestPublicAuditQuery(t *testing.T) {
 		t.Fatal(redacted, e)
 	}
 	q.Snapshot = redacted.Snapshot
-	if _, e = db.Exec(`DELETE FROM catalog.audit`); e != nil {
+	if _, e = db.Exec(context.Background(), `DELETE FROM catalog.audit`); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = repo.ReadAudit(ctx, q); e == nil {

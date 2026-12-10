@@ -2,17 +2,17 @@ package catalog_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"testing"
 	"time"
 
 	c "github.com/StuHelper/stuhelper-catalog"
 )
 
-func requireProjectionFormatUpgrade(t *testing.T, db *sql.DB, version int64) {
+func requireProjectionFormatUpgrade(t *testing.T, db *pgxpool.Pool, version int64) {
 	t.Helper()
-	if _, err := db.Exec(`UPDATE catalog.projection_generations SET format_version=0 WHERE version=$1`, version); err != nil {
+	if _, err := db.Exec(context.Background(), `UPDATE catalog.projection_generations SET format_version=0 WHERE version=$1`, version); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -88,7 +88,7 @@ func TestConfiguredProjectionResumesAndPublishesAtomically(t *testing.T) {
 		t.Fatal("canceled work succeeded")
 	}
 	// Inject an actual statement error in the unpublished generation.
-	if _, err = db.Exec(`CREATE FUNCTION catalog.reject_test_generation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test interruption'; END $$; CREATE TRIGGER reject_test_generation BEFORE INSERT OR UPDATE OR DELETE ON catalog.projection_objects FOR EACH STATEMENT EXECUTE FUNCTION catalog.reject_test_generation()`); err != nil {
+	if _, err = db.Exec(context.Background(), `CREATE FUNCTION catalog.reject_test_generation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test interruption'; END $$; CREATE TRIGGER reject_test_generation BEFORE INSERT OR UPDATE OR DELETE ON catalog.projection_objects FOR EACH STATEMENT EXECUTE FUNCTION catalog.reject_test_generation()`); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err = advance(ctx); err == nil {
@@ -101,7 +101,7 @@ func TestConfiguredProjectionResumesAndPublishesAtomically(t *testing.T) {
 	if _, err = s.ReadSummary(ctx, p, "course"); err != nil {
 		t.Fatal("old data not readable", err)
 	}
-	if _, err = db.Exec(`DROP TRIGGER reject_test_generation ON catalog.projection_objects`); err != nil {
+	if _, err = db.Exec(context.Background(), `DROP TRIGGER reject_test_generation ON catalog.projection_objects`); err != nil {
 		t.Fatal(err)
 	}
 	restarted := &c.Service{Repo: s.Repo}
@@ -156,12 +156,12 @@ func TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := db.Begin()
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
-	if _, err = tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0))`); err != nil {
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(context.Background(), `SELECT pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0))`); err != nil {
 		t.Fatal(err)
 	}
 	call, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -169,10 +169,10 @@ func TestConfiguredBuildDoesNotLockSourceAndDiscardsStaleInput(t *testing.T) {
 	if _, n, _, err := w.AdvanceConfiguredProjection(call, p, "school", policy); err != nil || n < 1 {
 		t.Fatal("draft stage conflicts with source writer", err)
 	}
-	if _, err = tx.Exec(`UPDATE catalog.objects SET name=name WHERE id='course'`); err != nil {
+	if _, err = tx.Exec(context.Background(), `UPDATE catalog.objects SET name=name WHERE id='course'`); err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.Commit(); err != nil {
+	if err = tx.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 4; i++ {
@@ -191,7 +191,7 @@ func TestConfiguredProjectionOldFormatKeepsNamedDepartmentPagination(t *testing.
 	s, p, db, old := projectionFixture(t)
 	requireProjectionFormatUpgrade(t, db, old.Version)
 	ctx := context.Background()
-	if _, err := db.Exec(`UPDATE catalog.projection_objects SET department_sort_order=NULL WHERE version=$1 AND kind='department'`, old.Version); err != nil {
+	if _, err := db.Exec(context.Background(), `UPDATE catalog.projection_objects SET department_sort_order=NULL WHERE version=$1 AND kind='department'`, old.Version); err != nil {
 		t.Fatal(err)
 	}
 	current, err := s.ConfiguredProjectionCurrent(ctx, p, "school", old.Policy)
@@ -221,16 +221,16 @@ func TestConfiguredProjectionCanceledStatementDoesNotStopWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(`CREATE FUNCTION catalog.hold_test_draft() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(551936); RETURN NULL; END $$;
+	if _, err = db.Exec(context.Background(), `CREATE FUNCTION catalog.hold_test_draft() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(551936); RETURN NULL; END $$;
  CREATE TRIGGER hold_test_draft BEFORE INSERT ON catalog.projection_objects FOR EACH STATEMENT EXECUTE FUNCTION catalog.hold_test_draft()`); err != nil {
 		t.Fatal(err)
 	}
-	hold, err := db.Begin()
+	hold, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hold.Rollback()
-	if _, err = hold.Exec("SELECT pg_advisory_xact_lock(551936)"); err != nil {
+	defer hold.Rollback(context.Background())
+	if _, err = hold.Exec(context.Background(), "SELECT pg_advisory_xact_lock(551936)"); err != nil {
 		t.Fatal(err)
 	}
 	build, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -239,7 +239,7 @@ func TestConfiguredProjectionCanceledStatementDoesNotStopWriters(t *testing.T) {
 	go func() { _, _, _, e := s.AdvanceConfiguredProjection(build, p, "school", policy); finished <- e }()
 	for {
 		var waiting bool
-		if err = db.QueryRow("SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND objid=551936 AND NOT granted)").Scan(&waiting); err != nil {
+		if err = db.QueryRow(context.Background(), "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND objid=551936 AND NOT granted)").Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
@@ -252,7 +252,7 @@ func TestConfiguredProjectionCanceledStatementDoesNotStopWriters(t *testing.T) {
 	}
 	write, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
-	if _, err = db.ExecContext(write, `SELECT pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0)); UPDATE catalog.objects SET name=name WHERE id='course'`); err != nil {
+	if _, err = db.Exec(write, `SELECT pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0)); UPDATE catalog.objects SET name=name WHERE id='course'`); err != nil {
 		t.Fatal("business source write blocked", err)
 	}
 	if _, err = s.ReadSummary(write, p, "course"); err != nil {
@@ -263,7 +263,7 @@ func TestConfiguredProjectionCanceledStatementDoesNotStopWriters(t *testing.T) {
 		t.Fatal("canceled stage reported success")
 	}
 	var checkpoint, rows int
-	if err = db.QueryRow(`SELECT build_step,(SELECT count(*) FROM catalog.projection_objects WHERE version=$1) FROM catalog.projection_generations WHERE version=$1`, generation).Scan(&checkpoint, &rows); err != nil || checkpoint != 0 || rows != 0 {
+	if err = db.QueryRow(context.Background(), `SELECT build_step,(SELECT count(*) FROM catalog.projection_objects WHERE version=$1) FROM catalog.projection_generations WHERE version=$1`, generation).Scan(&checkpoint, &rows); err != nil || checkpoint != 0 || rows != 0 {
 		t.Fatal("partial checkpoint committed", checkpoint, rows, err)
 	}
 }

@@ -50,8 +50,12 @@ func (h Handler) Routes() http.Handler {
 			return
 		}
 		var school string
-		v, e := h.Service.ReadLookup(catalog.WithResolvedSchool(r.Context(), &school), p, strings.Split(r.URL.Query().Get("ids"), ","))
-		respondConditional(w, r, "catalog/objects/lookup:"+p.Subject+":"+school+":"+r.URL.RawQuery, v, e)
+		payload, e := h.Service.ReadLookupEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, strings.Split(r.URL.Query().Get("ids"), ","))
+		if e != nil {
+			respond(w, nil, e)
+			return
+		}
+		transport.RespondConditionalBytes(w, r, "catalog/objects/lookup:"+p.Subject+":"+school+":"+r.URL.RawQuery, false, payload)
 	})
 	m.HandleFunc("GET /api/v1/catalog/objects/{id}/summary", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -70,8 +74,12 @@ func (h Handler) Routes() http.Handler {
 			return
 		}
 		var school string
-		v, e := h.Service.ReadSummary(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
-		respondConditional(w, r, "catalog/objects/summary:"+p.Subject+":"+school+":"+r.PathValue("id"), v, e)
+		payload, e := h.Service.ReadSummaryEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
+		if e != nil {
+			respond(w, nil, e)
+			return
+		}
+		transport.RespondConditionalBytes(w, r, "catalog/objects/summary:"+p.Subject+":"+school+":"+r.PathValue("id"), false, payload)
 	})
 	m.HandleFunc("GET /api/v1/catalog/objects/{id}", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -90,8 +98,12 @@ func (h Handler) Routes() http.Handler {
 			return
 		}
 		var school string
-		v, e := h.Service.Read(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
-		respondConditional(w, r, "catalog/objects/detail:"+p.Subject+":"+school+":"+r.PathValue("id"), v, e)
+		payload, e := h.Service.ReadEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
+		if e != nil {
+			respond(w, nil, e)
+			return
+		}
+		transport.RespondConditionalBytes(w, r, "catalog/objects/detail:"+p.Subject+":"+school+":"+r.PathValue("id"), false, payload)
 	})
 	m.HandleFunc("POST /api/v1/catalog/imports", h.importData)
 	m.HandleFunc("PATCH /api/v1/catalog/objects/{id}", h.correct)
@@ -135,23 +147,79 @@ func maintenanceWriteRoute(r *http.Request) bool {
 		return false
 	}
 }
+func directoryPageRevision(page catalog.DirectoryPage) string {
+	var b strings.Builder
+	b.WriteString(strconv.FormatInt(page.Total, 10))
+	b.WriteByte('|')
+	b.WriteString(strconv.FormatInt(page.FacetTotal, 10))
+	b.WriteByte('|')
+	b.WriteString(page.Next)
+	b.WriteByte('|')
+	b.WriteString(strconv.FormatInt(page.GeneratedAt.UnixNano(), 10))
+	for _, item := range page.Items {
+		b.WriteByte(';')
+		b.WriteString(item.Object.ID)
+		b.WriteByte(':')
+		b.WriteString(item.Object.Name)
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(item.ReviewCount, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatFloat(item.Heat, 'f', 4, 64))
+		b.WriteByte(':')
+		b.WriteString(item.Recommendation)
+		b.WriteByte(':')
+		b.WriteString(item.AvatarURL)
+	}
+	for _, f := range page.DepartmentFacets {
+		b.WriteByte('d')
+		b.WriteString(f.ID)
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(f.Count, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(f.ReviewCount, 10))
+	}
+	for _, f := range page.CategoryFacets {
+		b.WriteByte('c')
+		b.WriteString(f.ID)
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(f.Count, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(f.ReviewCount, 10))
+	}
+	for _, f := range page.NatureFacets {
+		b.WriteByte('n')
+		b.WriteString(f.ID)
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(f.Count, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(f.ReviewCount, 10))
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return "dir:" + hex.EncodeToString(sum[:16])
+}
+
 func respondConditional(w http.ResponseWriter, r *http.Request, scopeVary string, v any, e error) {
 	if e != nil {
 		respond(w, nil, e)
 		return
 	}
-	encoded, err := json.Marshal(v)
+	if page, ok := v.(catalog.DirectoryPage); ok {
+		transport.RespondConditionalJSON(w, r, transport.ConditionalOptions{
+			ScopeVary:    scopeVary,
+			ETagRevision: directoryPageRevision(page),
+			Public:       false,
+			ComputeBody:  func() (any, error) { return page, nil },
+		})
+		return
+	}
+	payload, err := transport.EncodeJSONPayload("pending", v)
 	if err != nil {
 		respond(w, nil, catalog.ErrUnavailable)
 		return
 	}
-	sum := sha256.Sum256(encoded)
-	transport.RespondConditionalJSON(w, r, transport.ConditionalOptions{
-		ScopeVary:    scopeVary,
-		ETagRevision: hex.EncodeToString(sum[:16]),
-		Public:       false,
-		ComputeBody:  func() (any, error) { return v, nil },
-	})
+	sum := sha256.Sum256(payload.RawJSON)
+	payload.ETagRevision = hex.EncodeToString(sum[:16])
+	transport.RespondConditionalBytes(w, r, scopeVary, false, payload)
 }
 
 func respond(w http.ResponseWriter, v any, e error) {

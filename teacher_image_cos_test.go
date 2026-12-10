@@ -55,7 +55,7 @@ func TestTeacherImageMigrationAndRevokedDelivery(t *testing.T) {
 	s, _, db, snapshot := homepageFixture(t)
 	s.ReadAccess = &bodyMediaReadAccess{}
 	repo := s.Repo.(*postgres.Repository)
-	migration := &postgres.Repository{DB: db}
+	migration := &postgres.Repository{Pool: db}
 	store := &testCOS{originals: map[string][]byte{}, serving: map[string]bool{}, failRead: true}
 	if _, err := migration.MigrateTeacherImages(ctx, store, false, 1); err == nil {
 		t.Fatal("unverified copy cleared inline bytes")
@@ -85,7 +85,7 @@ func TestTeacherImageMigrationAndRevokedDelivery(t *testing.T) {
 	if !strings.HasPrefix(res.Header().Get("Location"), "https://media.example.test/avatars/"+digest+"?token=") || !store.serving[digest] {
 		t.Fatal("missing signed delivery")
 	}
-	if _, err := db.Exec(`UPDATE catalog.teacher_image_signature_limits SET issued=120 WHERE scope='user'`); err != nil {
+	if _, err := db.Exec(context.Background(), `UPDATE catalog.teacher_image_signature_limits SET issued=120 WHERE scope='user'`); err != nil {
 		t.Fatal(err)
 	}
 	limited := homepageCall(t, h, "GET", url, homepageReader, "", "", 429)
@@ -121,7 +121,7 @@ func TestTeacherImageMigrationAndRevokedDelivery(t *testing.T) {
 		}
 	}
 	var data []byte
-	if err = db.QueryRow("SELECT data FROM catalog.teacher_homepage_photos LIMIT 1").Scan(&data); err != nil || !bytes.Equal(data, snapshot.Sites[0].Photo.Bytes) {
+	if err = db.QueryRow(context.Background(), "SELECT data FROM catalog.teacher_homepage_photos LIMIT 1").Scan(&data); err != nil || !bytes.Equal(data, snapshot.Sites[0].Photo.Bytes) {
 		t.Fatal("restored data mismatch")
 	}
 }
@@ -134,13 +134,13 @@ func TestTeacherImageIssuanceLimits(t *testing.T) {
 		scope string
 		limit int
 	}{{"user", 120}, {"ip", 240}, {"global", 1200}} {
-		if _, err := db.Exec("DELETE FROM catalog.teacher_image_signature_limits"); err != nil {
+		if _, err := db.Exec(context.Background(), "DELETE FROM catalog.teacher_image_signature_limits"); err != nil {
 			t.Fatal(err)
 		}
 		if err := repo.TakeTeacherImageSignature(ctx, "u", ip); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("UPDATE catalog.teacher_image_signature_limits SET issued=$1 WHERE scope=$2", v.limit-1, v.scope); err != nil {
+		if _, err := db.Exec(context.Background(), "UPDATE catalog.teacher_image_signature_limits SET issued=$1 WHERE scope=$2", v.limit-1, v.scope); err != nil {
 			t.Fatal(err)
 		}
 		if err := repo.TakeTeacherImageSignature(ctx, "u", ip); err != nil {
@@ -150,7 +150,7 @@ func TestTeacherImageIssuanceLimits(t *testing.T) {
 			t.Fatalf("%s allowed: %v", v.scope, err)
 		}
 		var sum int
-		if err := db.QueryRow("SELECT SUM(issued) FROM catalog.teacher_image_signature_limits").Scan(&sum); err != nil || sum != v.limit+4 {
+		if err := db.QueryRow(context.Background(), "SELECT SUM(issued) FROM catalog.teacher_image_signature_limits").Scan(&sum); err != nil || sum != v.limit+4 {
 			t.Fatal("rejected request changed counters")
 		}
 	}
@@ -197,7 +197,7 @@ func TestTeacherImageDeliveryRequiresCurrentOverrideRow(t *testing.T) {
 	if _, err = s.TeacherPhotoForDelivery(context.Background(), p, "official", digest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec("DELETE FROM catalog.teacher_homepage_override_photos WHERE school_id='school' AND teacher_id='official'"); err != nil {
+	if _, err = db.Exec(context.Background(), "DELETE FROM catalog.teacher_homepage_override_photos WHERE school_id='school' AND teacher_id='official'"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.TeacherPhotoForDelivery(context.Background(), p, "official", digest); !errors.Is(err, c.ErrNotFound) {
@@ -224,7 +224,7 @@ func TestDirectoryAvatarEdgeCopyUsesOnlyCurrentHomepagePhoto(t *testing.T) {
 		t.Fatal("cached thumbnail re-read original", err)
 	}
 	var count int
-	if err := db.QueryRow("SELECT count(*) FROM catalog.teacher_avatar_cache WHERE data IS NULL").Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow(context.Background(), "SELECT count(*) FROM catalog.teacher_avatar_cache WHERE data IS NULL").Scan(&count); err != nil || count != 1 {
 		t.Fatal("invalid external cache", err)
 	}
 	homepageSet(t, homepageHandler(s), 0, "hidden", "[]", "hide-thumbnail")

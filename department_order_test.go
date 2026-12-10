@@ -1,6 +1,7 @@
 package catalog_test
 
 import (
+	"context"
 	"fmt"
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
@@ -40,12 +41,13 @@ func TestDepartmentOrderInDirectoriesFiltersAndPages(t *testing.T) {
 	}
 	// Emulate a generation published before ranks existed, with an old cached
 	// default page. Execute the real migration twice to cover upgrades and retries.
-	if _, err := admin.Exec(`UPDATE catalog.projection_objects SET department_sort_order=NULL WHERE kind='department';
-	UPDATE catalog.projection_selections SET data=jsonb_set(data,'{department_facets}',COALESCE((SELECT jsonb_agg(f ORDER BY f->>'name' COLLATE "C") FROM jsonb_array_elements(data->'department_facets') f),'[]'::jsonb))`); err != nil {
+	if _, err := admin.Exec(context.Background(), `UPDATE catalog.projection_objects SET department_sort_order=NULL WHERE kind='department';
+	UPDATE catalog.projection_selections SET data=jsonb_set(data,'{department_facets}',COALESCE((SELECT jsonb_agg(f ORDER BY f->>'name' COLLATE "C") FROM jsonb_array_elements(data->'department_facets') f),'[]'::jsonb));
+	DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := admin.Exec(postgres.Schema); err != nil {
+		if err := postgres.Migrate(ctx, admin); err != nil {
 			t.Fatal(err)
 		}
 	}

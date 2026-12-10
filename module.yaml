@@ -388,3 +388,11 @@ scenario_tests:
     - address_test.go#TestProjectedAddressesPublishWithCompletedSourceImport
     - address_test.go#TestAddressResolutionKeepsOnePublishedSnapshot
     - address_test.go#TestAddressMigrationRestoresPublishedCurrentAddress
+  MIGRATE-GOOSE-01:
+    - postgres/standards_test.go#TestCatalogLegacyUpgradeAndGooseIdempotency
+  OUTBOX-LEASE-01:
+    - postgres/standards_test.go#TestCatalogOutboxSkipLockedLeaseAndDeadLetter
+  SQL-SAFETY-01:
+    - postgres/standards_test.go#TestCatalogDynamicQuerySQLSafety
+  CACHE-L3-ETAG-01:
+    - cache_etag_test.go#TestCatalogFilterOptionsL3CacheAndConditionalETag304

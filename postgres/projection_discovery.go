@@ -2,11 +2,13 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	c "github.com/StuHelper/stuhelper-catalog"
 	"time"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 type projectionDiscoveryCursor struct {
@@ -29,43 +31,36 @@ func (r *Repository) projectedDiscoverySnapshot(ctx context.Context, cursor stri
 			return out, c.ErrInput
 		}
 	}
-	tx, e := r.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, e := r.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if e != nil {
 		return out, safe(e)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
 	if cursor == "" {
-		rows, e := tx.QueryContext(ctx, `SELECT version FROM catalog.projection_heads ORDER BY school_id LIMIT 1001`)
+		versions, e := q.ListProjectionHeadVersions(ctx)
 		if e != nil {
 			return out, safe(e)
 		}
-		for rows.Next() {
-			var version int64
-			if e = rows.Scan(&version); e != nil {
-				rows.Close()
-				return out, safe(e)
-			}
-			state.Versions = append(state.Versions, version)
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return out, safe(e)
-		}
-		if len(state.Versions) < 1 || len(state.Versions) > 1000 {
+		if len(versions) < 1 || len(versions) > 1000 {
 			return out, c.ErrUnavailable
 		}
+		state.Versions = versions
 	} else {
-		var count int
-		if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM catalog.projection_generations WHERE build_step IS NULL AND version=ANY($1::bigint[])`, state.Versions).Scan(&count); e != nil {
+		count, e := q.CountCompleteProjectionGenerations(ctx, state.Versions)
+		if e != nil {
 			return out, safe(e)
 		}
-		if count != len(state.Versions) {
+		if int(count) != len(state.Versions) {
 			return out, c.ErrUnavailable
 		}
 	}
-	t := &transaction{ctx: ctx, tx: tx}
-	out.Items, e = list[c.DiscoveryDocument](t, `SELECT data FROM catalog.projection_documents WHERE version=ANY($1::bigint[]) AND id COLLATE "C">$2 COLLATE "C" ORDER BY id COLLATE "C" LIMIT $3`, state.Versions, state.After, limit+1)
+	rawRows, e := q.ListProjectionDocumentsPage(ctx, db.ListProjectionDocumentsPageParams{
+		Column1: state.Versions,
+		Column2: state.After,
+		Limit:   int32(limit + 1),
+	})
+	out.Items, e = decodeMany[c.DiscoveryDocument](rawRows, e)
 	if e != nil {
 		return out, e
 	}
@@ -78,5 +73,5 @@ func (r *Repository) projectedDiscoverySnapshot(ctx context.Context, cursor stri
 		}
 		out.Next = base64.RawURLEncoding.EncodeToString(raw)
 	}
-	return out, safe(tx.Commit())
+	return out, safe(tx.Commit(ctx))
 }
