@@ -1,9 +1,11 @@
 package postgres
 
 import (
-	c "github.com/StuHelper/stuhelper-catalog"
 	"slices"
 	"strings"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
 )
 
 type directoryRanked struct {
@@ -48,15 +50,16 @@ func directoryRankCompare(a, b directoryRanked, order string) int {
 	}
 	return strings.Compare(a.candidate.ID, b.candidate.ID)
 }
+
 func (t *transaction) Directory(q c.DirectoryQuery, cursor c.DirectoryPosition, metrics []c.DirectoryMetric, config c.DirectoryConfig) (c.DirectoryResult, error) {
 	if (q.Kind == "teacher" || q.TeacherID != "") && !t.requireTeacherDirectory {
 		return c.DirectoryResult{}, c.ErrUnavailable
 	}
 	// Generation, membership and object expansion share one current MVCC snapshot.
-	if _, err := t.tx.ExecContext(t.ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`); err != nil {
+	if err := t.q.SetTxRepeatableReadOnly(t.ctx); err != nil {
 		return c.DirectoryResult{}, safe(err)
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `SET LOCAL jit=off`); err != nil {
+	if err := t.q.SetLocalJitOff(t.ctx); err != nil {
 		return c.DirectoryResult{}, safe(err)
 	}
 	selection, err := t.directorySelection(q)
@@ -67,7 +70,14 @@ func (t *transaction) Directory(q c.DirectoryQuery, cursor c.DirectoryPosition, 
 	if natureFacets == nil {
 		natureFacets = []c.DirectoryFacet{}
 	}
-	out := c.DirectoryResult{Rows: []c.DirectoryRow{}, Total: int64(len(selection.Candidates)), FacetTotal: selection.FacetTotal, CategoryFacets: slices.Clone(selection.CategoryFacets), DepartmentFacets: slices.Clone(selection.DepartmentFacets), NatureFacets: natureFacets}
+	out := c.DirectoryResult{
+		Rows:             []c.DirectoryRow{},
+		Total:            int64(len(selection.Candidates)),
+		FacetTotal:       selection.FacetTotal,
+		CategoryFacets:   slices.Clone(selection.CategoryFacets),
+		DepartmentFacets: slices.Clone(selection.DepartmentFacets),
+		NatureFacets:     natureFacets,
+	}
 	if t.projectionRead {
 		out.Version, err = t.projectionVersion(q.SchoolID)
 		if err != nil {
@@ -216,26 +226,23 @@ func (t *transaction) Directory(q c.DirectoryQuery, cursor c.DirectoryPosition, 
 			}
 		}
 	}
-
 	return out, nil
 }
+
 func (t *transaction) directoryViews(kind, school string) (map[string]int64, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT target_id,sum(first_count) FROM catalog.activity_buckets WHERE school_id=$1 AND kind=$2 AND visible GROUP BY target_id LIMIT 100001`, school, kind)
+	rows, err := t.q.ListDirectoryViews(t.ctx, db.ListDirectoryViewsParams{
+		SchoolID: school,
+		Kind:     kind,
+	})
 	if err != nil {
 		return nil, safe(err)
 	}
-	defer rows.Close()
 	out := map[string]int64{}
-	for rows.Next() {
-		var id string
-		var count int64
-		if err := rows.Scan(&id, &count); err != nil {
-			return nil, safe(err)
-		}
-		if len(out) >= 100000 || count < 0 {
+	for _, row := range rows {
+		if len(out) >= 100000 || row.TotalViews < 0 {
 			return nil, c.ErrUnavailable
 		}
-		out[id] = count
+		out[row.TargetID] = row.TotalViews
 	}
-	return out, safe(rows.Err())
+	return out, nil
 }

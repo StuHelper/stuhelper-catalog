@@ -193,25 +193,25 @@ func TestBoundedPruningAndInputValidation(t *testing.T) {
 
 func TestMigrateLegacyMaintenanceReplayExpiration(t *testing.T) {
 	repo, db := database(t)
-	if _, err := db.Exec(`ALTER TABLE catalog.replays DROP COLUMN expires_at`); err != nil {
+	if _, err := db.Exec(context.Background(), `ALTER TABLE catalog.replays DROP COLUMN expires_at; DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"catalog.corrected.v1", "catalog.merged.v1", "catalog.state_changed.v1", "catalog.imported.v1", "catalog.course_identities.v1", "catalog.enrollments.v1"} {
-		if _, err := db.Exec(`INSERT INTO catalog.audit(id,data,audit_action) VALUES($1,'{}',$1)`, action); err != nil {
+		if _, err := db.Exec(context.Background(), `INSERT INTO catalog.audit(id,data,audit_action) VALUES($1,'{}',$1)`, action); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO catalog.replays(key,data) VALUES($1,'{"Until":"2026-01-01T00:00:00Z"}')`, action); err != nil {
+		if _, err := db.Exec(context.Background(), `INSERT INTO catalog.replays(key,data) VALUES($1,'{"Until":"2026-01-01T00:00:00Z"}')`, action); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(postgres.Schema); err != nil {
+	if err := postgres.Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := repo.PruneReplays(context.Background(), time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), 10); err != nil || n != 3 {
 		t.Fatal("expected three expired maintenance receipts", n, err)
 	}
 	var retained int
-	if err := db.QueryRow(`SELECT count(*) FROM catalog.replays WHERE key IN ('catalog.imported.v1','catalog.course_identities.v1','catalog.enrollments.v1') AND expires_at IS NULL`).Scan(&retained); err != nil || retained != 3 {
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.replays WHERE key IN ('catalog.imported.v1','catalog.course_identities.v1','catalog.enrollments.v1') AND expires_at IS NULL`).Scan(&retained); err != nil || retained != 3 {
 		t.Fatal(retained, err)
 	}
 }

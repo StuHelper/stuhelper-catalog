@@ -97,7 +97,7 @@ func TestFilterOptionsNonzeroCountsAndRevisionInvalidation(t *testing.T) {
 	if v := check("course"); v.Total != 1 || len(v.Categories) != 1 {
 		t.Fatal("hidden course stayed cached", v)
 	}
-	if _, e = repo.DB.Exec(`UPDATE catalog.teacher_directory SET teaching=false WHERE teacher_id IN ('teacher','teacher2')`); e != nil {
+	if _, e = repo.Pool.Exec(context.Background(), `UPDATE catalog.teacher_directory SET teaching=false WHERE teacher_id IN ('teacher','teacher2')`); e != nil {
 		t.Fatal(e)
 	}
 	if v := check("teacher"); v.Total != 0 || len(v.Departments) != 0 {
@@ -130,14 +130,14 @@ func TestFilterOptionsAliasAndInactiveRelations(t *testing.T) {
 	// Exercise the alias generation trigger directly, as the module's merge writes
 	// this same catalog-owned mapping. The old course must count only once.
 	repo := s.Repo.(*postgres.Repository)
-	if _, e = repo.DB.Exec(`INSERT INTO catalog.redirects(alias_id,canonical_id,reason,created_at) VALUES('course','second','Synthetic merge',now())`); e != nil {
+	if _, e = repo.Pool.Exec(context.Background(), `INSERT INTO catalog.redirects(alias_id,canonical_id,reason,created_at) VALUES('course','second','Synthetic merge',now())`); e != nil {
 		t.Fatal(e)
 	}
 	after, e := s.ReadFilterOptions(ctx, reader, "course", "")
 	if e != nil || after.Total != 1 || len(after.Categories) != 1 || after.Categories[0].Count != 1 {
 		t.Fatal("alias cache/count", after, e)
 	}
-	if _, e = repo.DB.Exec(`UPDATE catalog.objects SET data=jsonb_set(data,'{object,inactive}','true') WHERE kind='class'`); e != nil {
+	if _, e = repo.Pool.Exec(context.Background(), `UPDATE catalog.objects SET data=jsonb_set(data,'{object,inactive}','true') WHERE kind='class'`); e != nil {
 		t.Fatal(e)
 	}
 	after, e = s.ReadFilterOptions(ctx, reader, "course", "")
@@ -149,17 +149,17 @@ func TestFilterOptionsAliasAndInactiveRelations(t *testing.T) {
 func TestFilterOptionsProductionScale(t *testing.T) {
 	repo, admin := database(t)
 	ctx := context.Background()
-	if _, e := admin.Exec(directoryScaleSeed); e != nil {
+	if _, e := admin.Exec(context.Background(), directoryScaleSeed); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := admin.Exec(`INSERT INTO catalog.teacher_directory(teacher_id,school_id,teaching,updated_at) SELECT id,school_id,true,clock_timestamp() FROM catalog.objects WHERE kind='teacher' AND right(id,1)<>'0'; ANALYZE catalog.teacher_directory`); e != nil {
+	if _, e := admin.Exec(context.Background(), `INSERT INTO catalog.teacher_directory(teacher_id,school_id,teaching,updated_at) SELECT id,school_id,true,clock_timestamp() FROM catalog.objects WHERE kind='teacher' AND right(id,1)<>'0'; ANALYZE catalog.teacher_directory`); e != nil {
 		t.Fatal(e)
 	}
 	if e := postgres.Migrate(ctx, admin); e != nil {
 		t.Fatal(e)
 	}
 	repo.RequireTeacherDirectory = true
-	repo.DB.SetMaxOpenConns(3)
+	limitPoolConns(t, repo, 3)
 	s := &c.Service{Repo: repo, ReadAccess: uiScaleAccess{}}
 	p := c.Principal{Subject: "synthetic-reader"}
 	for _, kind := range []string{"course", "teacher"} {

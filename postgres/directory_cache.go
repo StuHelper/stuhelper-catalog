@@ -3,13 +3,14 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	c "github.com/StuHelper/stuhelper-catalog"
-	"github.com/jackc/pgx/v5"
 	"sync"
 	"time"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // Only catalog-owned membership is cached. Every request checks its transactional
@@ -87,40 +88,34 @@ func (r *Repository) OperationalMetrics(ctx context.Context, now time.Time) (c.O
 		Cache:       r.DirectoryCacheMetrics(),
 		Projections: []c.SchoolProjectionMetrics{},
 	}
-	if err := r.DB.QueryRowContext(ctx, `SELECT count(*) FROM catalog.outbox WHERE sent_at IS NULL`).Scan(&out.PendingOutbox); err != nil {
-		return c.OperationalMetrics{}, safe(err)
-	}
-	rows, err := r.DB.QueryContext(ctx, `SELECT COALESCE(h.school_id,f.school_id) AS school_id,
- COALESCE(h.version,0), g.built_at, COALESCE(f.reason,''), f.failed_at
- FROM catalog.projection_heads h
- LEFT JOIN catalog.projection_generations g ON g.version=h.version
- FULL OUTER JOIN catalog.projection_failures f ON f.school_id=h.school_id
- ORDER BY school_id LIMIT 1000`)
+	q := db.New(r.Pool)
+	pending, err := q.CountPendingOutbox(ctx)
 	if err != nil {
 		return c.OperationalMetrics{}, safe(err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var item c.SchoolProjectionMetrics
-		var builtAt, failedAt sql.NullTime
-		if err := rows.Scan(&item.SchoolID, &item.Version, &builtAt, &item.LastFailureReason, &failedAt); err != nil {
-			return c.OperationalMetrics{}, safe(err)
+	out.PendingOutbox = pending
+	rows, err := q.ListOperationalProjectionMetrics(ctx)
+	if err != nil {
+		return c.OperationalMetrics{}, safe(err)
+	}
+	for _, row := range rows {
+		item := c.SchoolProjectionMetrics{
+			SchoolID:          row.SchoolID,
+			Version:           row.Version,
+			LastFailureReason: row.LastFailureReason,
 		}
-		if builtAt.Valid {
-			t := builtAt.Time.UTC()
+		if row.BuiltAt.Valid {
+			t := row.BuiltAt.Time.UTC()
 			item.BuiltAt = &t
 			if age := int64(now.Sub(t).Seconds()); age > 0 {
 				item.AgeSeconds = age
 			}
 		}
-		if failedAt.Valid {
-			t := failedAt.Time.UTC()
+		if row.FailedAt.Valid {
+			t := row.FailedAt.Time.UTC()
 			item.LastFailedAt = &t
 		}
 		out.Projections = append(out.Projections, item)
-	}
-	if err := rows.Err(); err != nil {
-		return c.OperationalMetrics{}, safe(err)
 	}
 	return out, nil
 }
@@ -219,6 +214,7 @@ func (cache *directoryCache) get(ctx context.Context, key string, revision int64
 		return value, err
 	}
 }
+
 func (t *transaction) directorySelection(q c.DirectoryQuery) (*directorySelection, error) {
 	var revision, pendingHomepageRevision int64
 	if t.projectionRead {
@@ -231,8 +227,12 @@ func (t *transaction) directorySelection(q c.DirectoryQuery) (*directorySelectio
 		if err != nil {
 			return nil, err
 		}
-	} else if err := t.tx.QueryRowContext(t.ctx, `SELECT revision FROM catalog.directory_revision WHERE singleton`).Scan(&revision); err != nil {
-		return nil, safe(err)
+	} else {
+		var err error
+		revision, err = t.q.GetDirectoryRevision(t.ctx)
+		if err != nil {
+			return nil, safe(err)
+		}
 	}
 	input, err := json.Marshal([]any{q.Kind, q.SchoolID, q.Query, q.DepartmentID, q.DepartmentIDs, q.CategoryID, q.CategoryIDs, q.NatureID, q.TeacherID, q.CreditsMin, q.CreditsMax, t.requireTeacherDirectory, t.projectionRead, pendingHomepageRevision})
 	if err != nil {
@@ -243,24 +243,30 @@ func (t *transaction) directorySelection(q c.DirectoryQuery) (*directorySelectio
 	unfiltered := q.Query == "" && q.DepartmentID == "" && len(q.DepartmentIDs) == 0 && q.CategoryID == "" && len(q.CategoryIDs) == 0 && q.NatureID == "" && q.TeacherID == "" && q.CreditsMin == nil && q.CreditsMax == nil
 	return t.directoryData.get(t.ctx, key, revision, unfiltered, func() (*directorySelection, int, error) {
 		var raw []byte
-		query, args, err := directorySelectionQuery(q)
+		var query string
+		var args []any
+		var err error
 		if t.projectionRead {
 			query, args, err = projectedSelectionQuery(q, revision, pendingHomepageRevision != 0)
 			if unfiltered && pendingHomepageRevision == 0 {
 				// Older publications stored candidates without their nature memberships.
 				// Recompute them from the same immutable version on the first cache miss.
-				err = t.tx.QueryRowContext(t.ctx, `SELECT CASE WHEN jsonb_array_length(data->'candidates')=0
- OR (data->'candidates'->0) ? 'natures' THEN data END FROM catalog.projection_selections WHERE version=$1 AND kind=$2`, revision, q.Kind).Scan(&raw)
+				raw, err = t.q.GetProjectedSelectionCached(t.ctx, db.GetProjectedSelectionCachedParams{
+					Version: revision,
+					Kind:    q.Kind,
+				})
 				if err != nil {
 					return nil, 0, safe(err)
 				}
 			}
+		} else {
+			query, args, err = directorySelectionQuery(q)
 		}
 		if err != nil {
 			return nil, 0, err
 		}
 		if raw == nil {
-			if err = t.tx.QueryRowContext(t.ctx, query, append([]any{pgx.QueryExecModeExec}, args...)...).Scan(&raw); err != nil {
+			if err = t.tx.QueryRow(t.ctx, query, append([]any{pgx.QueryExecModeExec}, args...)...).Scan(&raw); err != nil {
 				return nil, 0, safe(err)
 			}
 		}

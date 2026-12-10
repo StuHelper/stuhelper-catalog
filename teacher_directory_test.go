@@ -30,7 +30,7 @@ func teacherDirectoryFixture(t *testing.T) (*c.Service, c.Principal, c.TeacherSi
 	if _, err := s.Import(context.Background(), p, "seed", in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Repo.(*postgres.Repository).DB.Exec(`DELETE FROM catalog.teacher_directory`); err != nil {
+	if _, err := s.Repo.(*postgres.Repository).Pool.Exec(context.Background(), `DELETE FROM catalog.teacher_directory`); err != nil {
 		t.Fatal(err)
 	}
 	s.Repo.(*postgres.Repository).RequireTeacherDirectory = true
@@ -137,9 +137,9 @@ func TestTeacherSitesAtomicReplayRevocationAndChangedIdentity(t *testing.T) {
 			t.Fatal("concurrent replay", err)
 		}
 	}
-	db := s.Repo.(*postgres.Repository).DB
+	db := s.Repo.(*postgres.Repository).Pool
 	var audits int
-	if err := db.QueryRow(`SELECT count(*) FROM catalog.audit WHERE data->>'Type'='catalog.teacher-sites.refreshed.v1' OR data->>'type'='catalog.teacher-sites.refreshed.v1'`).Scan(&audits); err != nil || audits != 1 {
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.audit WHERE data->>'Type'='catalog.teacher-sites.refreshed.v1' OR data->>'type'='catalog.teacher-sites.refreshed.v1'`).Scan(&audits); err != nil || audits != 1 {
 		t.Fatal("one import audit", audits, err)
 	}
 	conflict := snapshot
@@ -273,7 +273,7 @@ func TestTeacherSiteSnapshotRejectsConcurrentHomonym(t *testing.T) {
 		t.Fatal("candidate set changed after unique matching", err)
 	}
 	var official int
-	if err := s.Repo.(*postgres.Repository).DB.QueryRow(`SELECT count(*) FROM catalog.teacher_directory WHERE official`).Scan(&official); err != nil || official != 0 {
+	if err := s.Repo.(*postgres.Repository).Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.teacher_directory WHERE official`).Scan(&official); err != nil || official != 0 {
 		t.Fatal("stale match wrote official evidence", official, err)
 	}
 }

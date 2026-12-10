@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func run() error {
@@ -27,16 +27,16 @@ func run() error {
 	if dsn == "" || flag.NArg() != 0 {
 		return c.ErrInput
 	}
-	db, err := sql.Open("pgx", dsn)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return c.ErrUnavailable
 	}
-	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	defer pool.Close()
 	switch *mode {
 	case "install-policy":
-		return postgres.InstallSitePortraitPolicy(ctx, db, *runtimeRole)
+		return postgres.InstallSitePortraitPolicy(ctx, pool, *runtimeRole)
 	case "exclude":
 		if !c.ValidID(*actor) {
 			return c.ErrInput
@@ -48,7 +48,7 @@ func run() error {
 			}
 			sites = append(sites, c.TeacherSiteID(*school, n))
 		}
-		svc := c.Service{Repo: &postgres.Repository{DB: db}}
+		svc := c.Service{Repo: &postgres.Repository{Pool: pool}}
 		return svc.ExcludeSitePortrait(ctx, c.Principal{Subject: *actor, CanMaintain: true, Schools: []string{*school}}, *school, *digest, sites)
 	default:
 		return c.ErrInput

@@ -8,6 +8,7 @@ import (
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/httpapi"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -63,11 +64,11 @@ func TestTeacherRefreshDurableConcurrencyIdempotencyAndTimeout(t *testing.T) {
 		t.Fatal("unexpected incremental refresh deadline", run.DeadlineAt)
 	}
 	var active int
-	if e := repo.DB.QueryRow(`SELECT count(*) FROM catalog.teacher_refresh_runs WHERE status IN ('queued','running')`).Scan(&active); e != nil || active != 1 {
+	if e := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.teacher_refresh_runs WHERE status IN ('queued','running')`).Scan(&active); e != nil || active != 1 {
 		t.Fatal(active, e)
 	}
 	// Independent Service instance proves the lock is in the database.
-	other := &c.Service{Repo: &postgres.Repository{DB: repo.DB}, Clock: s.Clock}
+	other := &c.Service{Repo: &postgres.Repository{Pool: repo.Pool}, Clock: s.Clock}
 	if _, e := other.QueueTeacherRefresh(ctx, p, "school", "full", "manual", "competitor"); !errors.Is(e, c.ErrConflict) {
 		t.Fatal(e)
 	}
@@ -197,7 +198,7 @@ func TestTeacherRefreshUnmatchedPaginationPrivacyAndFailureRetention(t *testing.
 	}
 	repo := s.Repo.(*postgres.Repository)
 	var audits int
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.audit WHERE audit_action LIKE 'catalog.teacher-sites.%' AND result='denied'`).Scan(&audits); e != nil || audits != 3 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.audit WHERE audit_action LIKE 'catalog.teacher-sites.%' AND result='denied'`).Scan(&audits); e != nil || audits != 3 {
 		t.Fatal("denied audit", audits, e)
 	}
 	migrated := c.TeacherUnmatchedSnapshot{SchoolID: "school", Revision: 2, ObservedAt: time.Now(), Items: []c.UnmatchedTeacherSite{}}
@@ -227,12 +228,12 @@ func TestTeacherRefreshReadersDoNotWaitForWorkerPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := s.Repo.(*postgres.Repository)
-	writer, err := repo.DB.BeginTx(ctx, nil)
+	writer, err := repo.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writer.Rollback()
-	if _, err = writer.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('catalog:teacher-refresh',0));SELECT pg_advisory_xact_lock(hashtextextended('catalog:school',0))`); err != nil {
+	defer writer.Rollback(context.Background())
+	if _, err = writer.Exec(context.Background(), `SELECT pg_advisory_xact_lock(hashtextextended('catalog:teacher-refresh',0));SELECT pg_advisory_xact_lock(hashtextextended('catalog:school',0))`); err != nil {
 		t.Fatal(err)
 	}
 	read, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
@@ -270,17 +271,17 @@ func TestTeacherRefreshAuditAtomicityAndHTTPBoundary(t *testing.T) {
 	if _, e := s.Import(ctx, p, "seed", c.Import{SchoolID: "school", SourceID: "synthetic", Revision: 1, FetchedAt: time.Now(), Objects: []c.Object{{ID: "school", Kind: "school", SchoolID: "school", Name: "School"}}}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := migration.Exec(`CREATE FUNCTION catalog.reject_refresh_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER reject_refresh_audit BEFORE INSERT ON catalog.audit FOR EACH ROW EXECUTE FUNCTION catalog.reject_refresh_audit()`); e != nil {
+	if _, e := migration.Exec(context.Background(), `CREATE FUNCTION catalog.reject_refresh_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER reject_refresh_audit BEFORE INSERT ON catalog.audit FOR EACH ROW EXECUTE FUNCTION catalog.reject_refresh_audit()`); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := s.QueueTeacherRefresh(ctx, p, "school", "incremental", "manual", "atomic"); e == nil {
 		t.Fatal("audit failure accepted")
 	}
 	var jobs int
-	if e := repo.DB.QueryRow(`SELECT count(*) FROM catalog.teacher_refresh_runs`).Scan(&jobs); e != nil || jobs != 0 {
+	if e := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.teacher_refresh_runs`).Scan(&jobs); e != nil || jobs != 0 {
 		t.Fatal("audit failure left job", jobs, e)
 	}
-	if _, e := migration.Exec(`DROP TRIGGER reject_refresh_audit ON catalog.audit`); e != nil {
+	if _, e := migration.Exec(context.Background(), `DROP TRIGGER reject_refresh_audit ON catalog.audit`); e != nil {
 		t.Fatal(e)
 	}
 	current := p
@@ -333,7 +334,7 @@ func TestTeacherRefreshPersistsFailureDiagnosticForMaintenance(t *testing.T) {
 	}
 	repo := s.Repo.(*postgres.Repository)
 	var raw []byte
-	if err := repo.DB.QueryRowContext(ctx, `SELECT data->'failure_diagnostic' FROM catalog.teacher_refresh_runs WHERE id=$1`, run.ID).Scan(&raw); err != nil {
+	if err := repo.Pool.QueryRow(ctx, `SELECT data->'failure_diagnostic' FROM catalog.teacher_refresh_runs WHERE id=$1`, run.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var stored c.TeacherRefreshDiagnostic
@@ -404,7 +405,7 @@ func TestTeacherRefreshPersistsTimeoutProgressThroughArchive(t *testing.T) {
 	}
 	repo := s.Repo.(*postgres.Repository)
 	var raw []byte
-	if err := repo.DB.QueryRowContext(ctx, `SELECT data->'failure_diagnostic' FROM catalog.teacher_refresh_runs WHERE id=$1`, run.ID).Scan(&raw); err != nil {
+	if err := repo.Pool.QueryRow(ctx, `SELECT data->'failure_diagnostic' FROM catalog.teacher_refresh_runs WHERE id=$1`, run.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	compare(raw)

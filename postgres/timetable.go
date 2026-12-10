@@ -2,32 +2,44 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 func (t *transaction) Timetable(school, term string) (c.Timetable, error) {
-	return read[c.Timetable](t, `SELECT data FROM catalog.timetables WHERE school_id=$1 AND term_id=$2`, school, term)
+	raw, err := t.q.GetTimetable(t.ctx, db.GetTimetableParams{SchoolID: school, TermID: term})
+	return decodeOne[c.Timetable](raw, err)
 }
+
 func (t *transaction) SaveTimetable(v c.Timetable) error {
-	return t.save(`INSERT INTO catalog.timetables(school_id,term_id,data) VALUES($1,$2,$3) ON CONFLICT(school_id,term_id) DO UPDATE SET data=excluded.data`, v, v.SchoolID, v.TermID)
+	raw, err := encodeJSON(v)
+	if err != nil {
+		return err
+	}
+	return safe(t.q.UpsertTimetable(t.ctx, db.UpsertTimetableParams{
+		SchoolID: v.SchoolID,
+		TermID:   v.TermID,
+		Data:     raw,
+	}))
 }
 
 func (t *transaction) SchoolTermOrder(school, term string) (int, error) {
-	var order int
-	err := t.tx.QueryRowContext(t.ctx, `SELECT sort_key FROM catalog.term_orders WHERE school_id=$1 AND id=catalog.canonical($2)`, school, term).Scan(&order)
-	return order, safe(err)
+	order, err := t.q.GetSchoolTermOrder(t.ctx, db.GetSchoolTermOrderParams{
+		SchoolID: school,
+		Column2:  term,
+	})
+	return int(order), safe(err)
 }
 
 func (t *transaction) SchoolTermPeriods(school string, limit int) ([]c.SchoolTermPeriod, error) {
-	return list[c.SchoolTermPeriod](t, `SELECT tr.data||jsonb_build_object(
- 'week_one_start',COALESCE(tt.data->>'week_one_start',''),'timezone',COALESCE(tt.data->>'timezone',''))
- FROM catalog.term_orders tr JOIN catalog.objects o ON o.id=tr.id AND o.kind='term' AND o.school_id=tr.school_id
- LEFT JOIN catalog.timetables tt ON tt.school_id=tr.school_id AND tt.term_id=tr.id
- WHERE tr.school_id=$1 AND tr.sort_key>=$3 AND tr.id=catalog.canonical(tr.id)
- AND NOT COALESCE((o.data->'object'->>'inactive')::boolean,false)
- ORDER BY tr.sort_key,tr.id LIMIT $2`, school, limit, c.FirstTermOrderKeyFor(t.ctx))
+	rows, err := t.q.ListSchoolTermPeriods(t.ctx, db.ListSchoolTermPeriodsParams{
+		SchoolID: school,
+		Limit:    int32(limit),
+		Column3:  int32(c.FirstTermOrderKeyFor(t.ctx)),
+	})
+	return decodeMany[c.SchoolTermPeriod](rows, err)
 }
 
 // PruneTimetablesBeforeStart is an offline operation for the catalog migration
@@ -36,37 +48,43 @@ func (r *Repository) PruneTimetablesBeforeStart(ctx context.Context, school stri
 	if !c.ValidID(school) || expected != nil && *expected < 0 {
 		return nil, c.ErrInput
 	}
-	tx, err := r.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: expected == nil})
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead}
+	if expected == nil {
+		opts.AccessMode = pgx.ReadOnly
+	}
+	tx, err := r.Pool.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, safe(err)
 	}
-	defer tx.Rollback()
-	t := &transaction{ctx: ctx, tx: tx}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
 	if expected != nil {
-		if err := t.Lock(school); err != nil {
-			return nil, err
+		if err := q.AdvisoryLock(ctx, "catalog:"+school); err != nil {
+			return nil, safe(err)
 		}
 	}
-	const where = `tt.school_id=$1 AND tr.school_id=tt.school_id
- AND tr.id=catalog.canonical(tt.term_id) AND tr.sort_key>0 AND tr.sort_key<$2`
-	out, err = list[string](t, `SELECT to_jsonb(tt.term_id) FROM catalog.timetables tt,
- catalog.term_orders tr WHERE `+where+` ORDER BY tt.term_id`, school, c.FirstTermOrderKeyFor(t.ctx))
+	firstKey := int32(c.FirstTermOrderKeyFor(ctx))
+	out, err = q.ListTimetablesBeforeStart(ctx, db.ListTimetablesBeforeStartParams{
+		SchoolID: school,
+		Column2:  firstKey,
+	})
 	if err != nil {
-		return nil, err
+		return nil, safe(err)
+	}
+	if out == nil {
+		out = []string{}
 	}
 	if expected != nil {
 		if len(out) != *expected {
 			return nil, c.ErrConflict
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM catalog.timetables tt
- USING catalog.term_orders tr WHERE `+where, school, c.FirstTermOrderKeyFor(ctx))
-		if err != nil {
-			return nil, safe(err)
-		}
-		deleted, err := result.RowsAffected()
+		deleted, err := q.DeleteTimetablesBeforeStart(ctx, db.DeleteTimetablesBeforeStartParams{
+			SchoolID: school,
+			Column2:  firstKey,
+		})
 		if err != nil || deleted != int64(len(out)) {
 			return nil, c.ErrConflict
 		}
 	}
-	return out, safe(tx.Commit())
+	return out, safe(tx.Commit(ctx))
 }

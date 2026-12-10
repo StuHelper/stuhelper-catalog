@@ -7,6 +7,7 @@ import (
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/httpapi"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -109,14 +110,14 @@ func TestDirectoryDisplayRulesProjectsCountsAndEnrollmentOwnership(t *testing.T)
 	// produced by the school's category and sports policies.
 	for _, id := range []string{"sport-b", "sports-meeting"} {
 		var matches bool
-		if err := db.QueryRow(`SELECT course_id=$2 AND data->>'course_id'=$2 AND term_course_id=$3 AND data->>'term_course_id'=$3
+		if err := db.QueryRow(context.Background(), `SELECT course_id=$2 AND data->>'course_id'=$2 AND term_course_id=$3 AND data->>'term_course_id'=$3
  AND category_id='sports' AND data->>'category_id'='sports' FROM catalog.projection_objects
  WHERE version=(SELECT version FROM catalog.projection_heads WHERE school_id='school') AND id=$1`, id, tt, c.SportsOfferingID(tt, "z-boundary")).Scan(&matches); err != nil || !matches {
 			t.Fatalf("projected sports child %s: matches=%v err=%v", id, matches, err)
 		}
 	}
 	var language, excluded bool
-	if err := db.QueryRow(`WITH generation AS (SELECT version FROM catalog.projection_heads WHERE school_id='school')
+	if err := db.QueryRow(context.Background(), `WITH generation AS (SELECT version FROM catalog.projection_heads WHERE school_id='school')
  SELECT EXISTS(SELECT 1 FROM catalog.projection_objects JOIN generation USING(version) WHERE id='language-meeting'
  AND category_id='foreign' AND data->>'category_id'='foreign'),
  EXISTS(SELECT 1 FROM catalog.projection_objects JOIN generation USING(version) WHERE id='excluded-meeting')`).Scan(&language, &excluded); err != nil || !language || excluded {
@@ -189,7 +190,7 @@ func TestDirectoryDisplayRulesProjectsCountsAndEnrollmentOwnership(t *testing.T)
 		t.Fatal("another owner", ev, err)
 	}
 	var sourceCourse string
-	if err := db.QueryRow(`SELECT course_id FROM catalog.enrollments WHERE id='sports-enrollment'`).Scan(&sourceCourse); err != nil || sourceCourse != "semester1" {
+	if err := db.QueryRow(context.Background(), `SELECT course_id FROM catalog.enrollments WHERE id='sports-enrollment'`).Scan(&sourceCourse); err != nil || sourceCourse != "semester1" {
 		t.Fatal("source enrollment changed", sourceCourse, err)
 	}
 	if ev, err := s.ReviewEnrollments(ctx, student, "semester1", "z-boundary", "", 100); !errors.Is(err, c.ErrNotFound) || len(ev) != 0 {
@@ -224,7 +225,7 @@ func TestDirectoryDisplayRulesProjectsCountsAndEnrollmentOwnership(t *testing.T)
 	}
 	// No source rows are rewritten or duplicated by rebuilds.
 	var count int
-	if err = db.QueryRow(`SELECT count(*) FROM catalog.enrollments WHERE id='sports-enrollment' AND course_id='semester1'`).Scan(&count); err != nil || count != 1 {
+	if err = db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.enrollments WHERE id='sports-enrollment' AND course_id='semester1'`).Scan(&count); err != nil || count != 1 {
 		t.Fatal(count, err)
 	}
 }
@@ -256,7 +257,7 @@ func TestDisplayProjectionMigrationPreservesPublishedDirectoryAndRuntimeBoundary
 	s, p, admin, before := projectionFixture(t)
 	ctx := context.Background()
 	// Model an existing installation before C2, while retaining its complete generation.
-	if _, err := admin.Exec(`DROP TABLE catalog.projection_sports_classes,catalog.projection_sports_sources`); err != nil {
+	if _, err := admin.Exec(context.Background(), `DROP TABLE catalog.projection_sports_classes,catalog.projection_sports_sources,catalog.goose_db_version,catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	repo := s.Repo.(*postgres.Repository)
@@ -274,16 +275,16 @@ func TestDisplayProjectionMigrationPreservesPublishedDirectoryAndRuntimeBoundary
 		t.Fatal("new table grants were not required", err)
 	}
 	var role string
-	if err := repo.DB.QueryRow(`SELECT current_user`).Scan(&role); err != nil {
+	if err := repo.Pool.QueryRow(context.Background(), `SELECT current_user`).Scan(&role); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON catalog.projection_sports_sources,catalog.projection_sports_classes TO ` + role); err != nil {
+	if _, err := admin.Exec(context.Background(), `GRANT SELECT,INSERT,UPDATE,DELETE ON catalog.projection_sports_sources,catalog.projection_sports_classes TO `+role); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.CheckRuntime(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.DB.Exec(`CREATE TABLE catalog.forbidden_c2_migration(id text)`); err == nil {
+	if _, err := repo.Pool.Exec(context.Background(), `CREATE TABLE catalog.forbidden_c2_migration(id text)`); err == nil {
 		t.Fatal("runtime obtained migration rights")
 	}
 }
@@ -404,13 +405,13 @@ func TestProjectedViewAllowsWriterToPublishWhileWaitingForSource(t *testing.T) {
 	s, _, admin, _ := projectionFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	writer, err := admin.BeginTx(ctx, nil)
+	writer, err := admin.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writer.Rollback()
+	defer writer.Rollback(context.Background())
 	var pid int
-	if err := writer.QueryRowContext(ctx, "SELECT pg_backend_pid() FROM catalog.objects WHERE id='course' FOR UPDATE").Scan(&pid); err != nil {
+	if err := writer.QueryRow(ctx, "SELECT pg_backend_pid() FROM catalog.objects WHERE id='course' FOR UPDATE").Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -422,7 +423,7 @@ func TestProjectedViewAllowsWriterToPublishWhileWaitingForSource(t *testing.T) {
 	}()
 	for {
 		var waiting bool
-		err := admin.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))", pid).Scan(&waiting)
+		err := admin.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))", pid).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,10 +432,10 @@ func TestProjectedViewAllowsWriterToPublishWhileWaitingForSource(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, err := writer.ExecContext(ctx, "SELECT school_id FROM catalog.projection_heads WHERE school_id='school' FOR UPDATE NOWAIT"); err != nil {
+	if _, err := writer.Exec(ctx, "SELECT school_id FROM catalog.projection_heads WHERE school_id='school' FOR UPDATE NOWAIT"); err != nil {
 		t.Fatal("view holds the projection head while waiting on the source", err)
 	}
-	if err := writer.Commit(); err != nil {
+	if err := writer.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {

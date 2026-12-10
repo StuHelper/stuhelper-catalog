@@ -3,6 +3,7 @@ package catalog_test
 import (
 	"context"
 	"errors"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -196,12 +197,12 @@ func TestExternalPortSubTimeoutsHTTPWriteBudgetAndRebuildLockTimeout(t *testing.
 	t.Run("rebuild_lock_timeout_precedes_advisory_locks", func(t *testing.T) {
 		s, p, adminDB, first := projectionFixture(t)
 		ctx := context.Background()
-		tx, err := adminDB.BeginTx(ctx, nil)
+		tx, err := adminDB.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0))`); err != nil {
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0))`); err != nil {
 			t.Fatal(err)
 		}
 
@@ -212,11 +213,11 @@ func TestExternalPortSubTimeoutsHTTPWriteBudgetAndRebuildLockTimeout(t *testing.
 			t.Fatalf("RebuildDirectory did not fail via SQL lock_timeout before caller deadline: err=%v ctxErr=%v", err, callCtx.Err())
 		}
 		var version int64
-		if err := adminDB.QueryRow(`SELECT version FROM catalog.projection_heads WHERE school_id='school'`).Scan(&version); err != nil || version != first.Version {
+		if err := adminDB.QueryRow(context.Background(), `SELECT version FROM catalog.projection_heads WHERE school_id='school'`).Scan(&version); err != nil || version != first.Version {
 			t.Fatalf("published projection version changed on lock timeout: version=%d want=%d err=%v", version, first.Version, err)
 		}
 		var reason string
-		if err := adminDB.QueryRow(`SELECT reason FROM catalog.projection_failures WHERE school_id='school'`).Scan(&reason); err != nil || reason != "lock_timeout" {
+		if err := adminDB.QueryRow(context.Background(), `SELECT reason FROM catalog.projection_failures WHERE school_id='school'`).Scan(&reason); err != nil || reason != "lock_timeout" {
 			t.Fatalf("projection_failures not recorded as lock_timeout: reason=%q err=%v", reason, err)
 		}
 	})

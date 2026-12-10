@@ -2,10 +2,11 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // ReconcileTeacherImages revisits both live publication and storage references.
@@ -15,7 +16,7 @@ func (r *Repository) ReconcileTeacherImages(ctx context.Context, limit int) (int
 	if !ok || limit < 1 || limit > 1000 {
 		return 0, c.ErrInput
 	}
-	if _, err := r.DB.ExecContext(ctx, pruneImageCounters, 2*limit); err != nil {
+	if err := db.New(r.Pool).PruneTeacherImageSignatureLimits(ctx, int32(2*limit)); err != nil {
 		return 0, safe(err)
 	}
 	done := 0
@@ -44,90 +45,117 @@ func (r *Repository) ReconcileTeacherImages(ctx context.Context, limit int) (int
 	}
 	return done, nil
 }
+
 func (t *transaction) checkPublication() (bool, error) {
-	var k c.TeacherImageKey
-	row := t.tx.QueryRowContext(t.ctx, `SELECT kind,school,owner_id,digest FROM catalog.teacher_image_publications WHERE next_check<=now() ORDER BY next_check LIMIT 1`)
-	if err := row.Scan(&k.Kind, &k.School, &k.OwnerID, &k.Digest); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
+	row, err := t.q.GetDueTeacherImagePublication(t.ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return false, safe(err)
 	}
-	if err := lockImage(t.ctx, t.tx, k); err != nil {
+	k := c.TeacherImageKey{
+		Kind:    c.TeacherImageKind(row.Kind),
+		School:  row.School,
+		OwnerID: row.OwnerID,
+		Digest:  row.Digest,
+	}
+	if err := lockImage(t.ctx, t.q, k); err != nil {
 		return false, err
 	}
 	visible, err := t.publicationVisible(k)
 	if err != nil {
 		return false, err
 	}
-	args := []any{imageClass(k), k.Digest, k.Kind, k.School, k.OwnerID}
-	const pred = ` WHERE class=$1 AND digest=$2 AND kind=$3 AND school=$4 AND owner_id=$5`
+	class := imageClass(k)
 	if visible {
-		_, err = t.tx.ExecContext(t.ctx, `UPDATE catalog.teacher_image_publications SET next_check=now()+interval '60 seconds'`+pred, args...)
+		err = t.q.PostponeTeacherImagePublication(t.ctx, db.PostponeTeacherImagePublicationParams{
+			Class:   class,
+			Digest:  k.Digest,
+			Kind:    string(k.Kind),
+			School:  k.School,
+			OwnerID: k.OwnerID,
+		})
 	} else {
-		_, err = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_image_publications`+pred, args...)
+		err = t.q.DeleteTeacherImagePublication(t.ctx, db.DeleteTeacherImagePublicationParams{
+			Class:   class,
+			Digest:  k.Digest,
+			Kind:    string(k.Kind),
+			School:  k.School,
+			OwnerID: k.OwnerID,
+		})
 		if err == nil {
-			_, err = t.tx.ExecContext(t.ctx, `UPDATE catalog.teacher_image_objects SET next_check=now() WHERE class=$1 AND digest=$2`, args[:2]...)
+			err = t.q.ScheduleTeacherImageObjectCheckNow(t.ctx, db.ScheduleTeacherImageObjectCheckNowParams{
+				Class:  class,
+				Digest: k.Digest,
+			})
 		}
 	}
 	return true, safe(err)
 }
+
 func (t *transaction) checkImageObject(store c.TeacherImageObjects) (bool, error) {
-	var class string
-	var k c.TeacherImageKey
-	err := t.tx.QueryRowContext(t.ctx, `SELECT class,digest FROM catalog.teacher_image_objects WHERE next_check<=now() ORDER BY next_check LIMIT 1`).Scan(&class, &k.Digest)
-	if errors.Is(err, sql.ErrNoRows) {
+	due, err := t.q.GetDueTeacherImageObject(t.ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, safe(err)
 	}
-	k.Kind = c.SitePortrait
+	class := due.Class
+	k := c.TeacherImageKey{Kind: c.SitePortrait, Digest: due.Digest}
 	if class == "body" {
 		k.Kind = c.BodyImageObject
 	}
-	if err = lockImage(t.ctx, t.tx, k); err != nil {
+	if err = lockImage(t.ctx, t.q, k); err != nil {
 		return false, err
 	}
-	var published, pending, links bool
-	args := []any{class, k.Digest}
-	err = t.tx.QueryRowContext(t.ctx, `SELECT has_delivery,copy_pending,EXISTS(SELECT 1 FROM catalog.teacher_image_publications p WHERE p.class=o.class AND p.digest=o.digest)
- FROM catalog.teacher_image_objects o WHERE class=$1 AND digest=$2`, args...).Scan(&published, &pending, &links)
-	if errors.Is(err, sql.ErrNoRows) {
+	state, err := t.q.GetTeacherImageObjectState(t.ctx, db.GetTeacherImageObjectStateParams{
+		Class:  class,
+		Digest: k.Digest,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, safe(err)
 	}
+	published, pending, links := state.HasDelivery, state.CopyPending, state.HasLinks
 	var retained bool
-	const avatar = `SELECT EXISTS(SELECT 1 FROM catalog.teacher_homepage_photos WHERE photo_id=$1 AND data IS NULL
- UNION ALL SELECT 1 FROM catalog.teacher_avatar_cache WHERE digest=$1 AND data IS NULL
- UNION ALL SELECT 1 FROM catalog.teacher_homepage_override_photos WHERE photo_id=$1 AND data IS NULL
- UNION ALL SELECT 1 FROM catalog.teacher_homepage_request_photos WHERE photo_id=$1 AND data IS NULL)`
-	query := avatar
 	if class == "body" {
-		query = `SELECT EXISTS(SELECT 1 FROM catalog.teacher_homepage_body_images WHERE image_id=$1 AND data IS NULL)`
+		retained, err = t.q.IsBodyImageRetainedExternal(t.ctx, k.Digest)
+	} else {
+		retained, err = t.q.IsAvatarImageRetainedExternal(t.ctx, k.Digest)
 	}
-	if err = t.tx.QueryRowContext(t.ctx, query, k.Digest).Scan(&retained); err != nil {
+	if err != nil {
 		return false, safe(err)
 	}
 	if (!links || !retained) && (published || pending) {
 		if err = store.RemoveObject(t.ctx, k, false); err != nil {
 			return false, err
 		}
-		_, err = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_image_purges(class,digest) VALUES($1,$2) ON CONFLICT (class,digest) DO UPDATE SET queued_at=now(),job_id=''`, args...)
-		if err != nil {
+		if err = t.q.UpsertTeacherImagePurge(t.ctx, db.UpsertTeacherImagePurgeParams{
+			Class:  class,
+			Digest: k.Digest,
+		}); err != nil {
 			return false, safe(err)
 		}
 		published = false
 	}
 	if retained {
-		_, err = t.tx.ExecContext(t.ctx, `UPDATE catalog.teacher_image_objects SET next_check=now()+interval '60 seconds',has_delivery=$3,copy_pending=false WHERE class=$1 AND digest=$2`, class, k.Digest, published)
+		err = t.q.UpdateTeacherImageObjectAfterCheck(t.ctx, db.UpdateTeacherImageObjectAfterCheckParams{
+			Class:       class,
+			Digest:      k.Digest,
+			HasDelivery: published,
+		})
 	} else {
 		if err = store.RemoveObject(t.ctx, k, true); err != nil {
 			return false, err
 		}
-		_, err = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_image_objects WHERE class=$1 AND digest=$2`, args...)
+		err = t.q.DeleteTeacherImageObject(t.ctx, db.DeleteTeacherImageObjectParams{
+			Class:  class,
+			Digest: k.Digest,
+		})
 	}
 	return true, safe(err)
 }
@@ -146,34 +174,24 @@ func (r *Repository) FlushTeacherImagePurges(ctx context.Context, limit int, pur
 	if limit < 1 || limit > 100 || purger == nil {
 		return 0, c.ErrInput
 	}
-	tx, err := r.DB.BeginTx(ctx, nil)
+	tx, err := r.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return 0, safe(err)
 	}
-	defer tx.Rollback()
-	var job string
-	err = tx.QueryRowContext(ctx, `SELECT job_id FROM catalog.teacher_image_purges ORDER BY queued_at LIMIT 1`).Scan(&job)
-	if errors.Is(err, sql.ErrNoRows) {
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+	job, err := q.GetOldestTeacherImagePurgeJob(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, safe(err)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT class||'/'||digest FROM catalog.teacher_image_purges WHERE job_id=$1 ORDER BY queued_at,class,digest LIMIT $2 FOR UPDATE SKIP LOCKED`, job, limit)
+	names, err := q.ClaimTeacherImagePurgesForJob(ctx, db.ClaimTeacherImagePurgesForJobParams{
+		JobID: job,
+		Limit: int32(limit),
+	})
 	if err != nil {
-		return 0, safe(err)
-	}
-	var names []string
-	for rows.Next() {
-		var name string
-		if err = rows.Scan(&name); err != nil {
-			rows.Close()
-			return 0, safe(err)
-		}
-		names = append(names, name)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
 		return 0, safe(err)
 	}
 	if len(names) == 0 {
@@ -192,17 +210,20 @@ func (r *Repository) FlushTeacherImagePurges(ctx context.Context, limit int, pur
 		return 0, err
 	}
 	if complete {
-		_, err = tx.ExecContext(ctx, `DELETE FROM catalog.teacher_image_purges WHERE class||'/'||digest=ANY($1)`, names)
+		err = q.DeleteTeacherImagePurgesByPaths(ctx, names)
 	} else {
 		if failed {
 			job = ""
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE catalog.teacher_image_purges SET job_id=$2,queued_at=now() WHERE class||'/'||digest=ANY($1)`, names, job)
+		err = q.UpdateTeacherImagePurgesJobByPaths(ctx, db.UpdateTeacherImagePurgesJobByPathsParams{
+			Column1: names,
+			JobID:   job,
+		})
 	}
 	if err != nil {
 		return 0, safe(err)
 	}
-	if err = tx.Commit(); err != nil {
+	if err = tx.Commit(ctx); err != nil {
 		return 0, safe(err)
 	}
 	if failed {

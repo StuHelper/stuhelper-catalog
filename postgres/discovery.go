@@ -2,12 +2,14 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	c "github.com/StuHelper/stuhelper-catalog"
 	"strings"
 	"time"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 var _ c.DiscoverySource = (*Repository)(nil)
@@ -18,11 +20,18 @@ func (t *transaction) saveDiscoveryHistory(o c.Object) error {
 	if o.Kind != "school" && o.Kind != "course" && o.Kind != "teacher" {
 		return nil
 	}
-	var canonical string
-	if e := t.tx.QueryRowContext(t.ctx, `SELECT catalog.canonical($1)`, o.ID).Scan(&canonical); e != nil {
+	canonical, e := t.q.CanonicalID(t.ctx, o.ID)
+	if e != nil {
 		return safe(e)
 	}
-	d := c.DiscoveryDocument{Target: c.DiscoveryTarget{Source: "catalog", ID: o.ID, Kind: o.Kind}, Revision: o.Revision, Title: o.Name, SchoolID: o.SchoolID, Visible: !o.Inactive && canonical == o.ID, At: o.UpdatedAt}
+	d := c.DiscoveryDocument{
+		Target:   c.DiscoveryTarget{Source: "catalog", ID: o.ID, Kind: o.Kind},
+		Revision: o.Revision,
+		Title:    o.Name,
+		SchoolID: o.SchoolID,
+		Visible:  !o.Inactive && canonical == o.ID,
+		At:       o.UpdatedAt,
+	}
 	if (o.Kind == "school" || o.Kind == "course") && d.Visible {
 		d.Code = o.Code
 		d.Aliases = append([]string{}, o.Aliases...)
@@ -35,24 +44,34 @@ func (t *transaction) saveDiscoveryHistory(o c.Object) error {
 	if !d.Visible {
 		d.Title = ""
 	}
-	return t.save(`INSERT INTO catalog.discovery_history(id,revision,data) VALUES($1,$2,$3)`, d, o.ID, o.Revision)
+	raw, err := encodeJSON(d)
+	if err != nil {
+		return err
+	}
+	return safe(t.q.InsertDiscoveryHistory(t.ctx, db.InsertDiscoveryHistoryParams{
+		ID:       o.ID,
+		Revision: o.Revision,
+		Data:     raw,
+	}))
 }
+
 func (t *transaction) DiscoveryCurrent(school string, ids []string) ([]c.DiscoveryDocument, error) {
 	if t.projectionRead {
 		if _, err := t.projectionVersion(school); err != nil {
 			return nil, err
 		}
-		return list[c.DiscoveryDocument](t, `SELECT CASE WHEN p.school_id IS NULL OR NOT (d.data?'teacher_ids') THEN d.data ELSE
- jsonb_set(d.data,'{teacher_ids}',COALESCE((
-  SELECT jsonb_agg(id ORDER BY pos) FROM jsonb_array_elements_text(d.data->'teacher_ids') WITH ORDINALITY AS teachers(id,pos)
-  WHERE id<>ALL(p.verified_teachers_unavailable_ids)
- ),'[]'::jsonb)) END
- FROM catalog.projection_heads h JOIN catalog.projection_documents d ON d.version=h.version
- JOIN catalog.projection_objects o ON o.version=d.version AND o.id=d.id
- LEFT JOIN catalog.projection_pending p ON p.school_id=h.school_id AND cardinality(p.verified_teachers_unavailable_ids)>0
- WHERE h.school_id=$1 AND d.id=ANY($2::text[]) AND (d.data->>'visible')::boolean AND `+projectedVisible("o")+` ORDER BY d.id COLLATE "C"`, school, ids)
+		rows, err := t.q.ListProjectedDiscoveryCurrent(t.ctx, db.ListProjectedDiscoveryCurrentParams{
+			SchoolID: school,
+			Column2:  ids,
+		})
+		return decodeMany[c.DiscoveryDocument](rows, err)
 	}
-	return list[c.DiscoveryDocument](t, `SELECT h.data FROM catalog.objects o CROSS JOIN LATERAL (SELECT data FROM catalog.discovery_history h WHERE h.id=o.id ORDER BY h.revision DESC LIMIT 1) h WHERE o.id=ANY($1::text[]) AND o.school_id=$2 AND o.id=catalog.canonical(o.id) AND NOT COALESCE((o.data->'object'->>'inactive')::boolean,false) AND (h.data->>'visible')::boolean `+t.teacherVisibility("o")+` ORDER BY o.id COLLATE "C"`, ids, school)
+	rows, err := t.q.ListSourceDiscoveryCurrent(t.ctx, db.ListSourceDiscoveryCurrentParams{
+		Column1:  ids,
+		SchoolID: school,
+		Column3:  t.requireTeacherDirectory,
+	})
+	return decodeMany[c.DiscoveryDocument](rows, err)
 }
 
 func (t *transaction) syncTeacherDiscoveryAndActivity(school string, ids []string, at time.Time) error {
@@ -66,19 +85,6 @@ func (t *transaction) syncTeacherDiscoveryAndActivity(school string, ids []strin
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	filter := ""
-	args := []any{school}
-	if ids != nil {
-		filter = ` AND o.id IN (SELECT catalog.canonical(id) FROM unnest($2::text[]) u(id) UNION SELECT id FROM unnest($2::text[]) u(id))`
-		args = append(args, ids)
-	}
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT o.data->'object', catalog.canonical(o.id), (`+markedTeacherSQL("o")+`), COALESCE(h.revision, 0), h.data
- FROM catalog.objects o
- LEFT JOIN LATERAL (SELECT revision, data FROM catalog.discovery_history h WHERE h.id=o.id ORDER BY h.revision DESC LIMIT 1) h ON true
- WHERE o.school_id=$1 AND o.kind='teacher'`+filter+` ORDER BY o.id COLLATE "C"`, args...)
-	if err != nil {
-		return safe(err)
-	}
 	type candidate struct {
 		obj          c.Object
 		canonical    string
@@ -86,40 +92,57 @@ func (t *transaction) syncTeacherDiscoveryAndActivity(school string, ids []strin
 		lastRevision int64
 		prev         *c.DiscoveryDocument
 	}
-	items := []candidate{}
-	for rows.Next() {
-		var rawObj []byte
-		var rawPrev []byte
+	var items []candidate
+	addRow := func(rawObj []byte, canonical string, marked bool, lastRev int64, rawPrev []byte) error {
 		var item candidate
-		if err := rows.Scan(&rawObj, &item.canonical, &item.marked, &item.lastRevision, &rawPrev); err != nil {
-			rows.Close()
-			return safe(err)
-		}
+		item.canonical = canonical
+		item.marked = marked
+		item.lastRevision = lastRev
 		if json.Unmarshal(rawObj, &item.obj) != nil {
-			rows.Close()
 			return c.ErrUnavailable
 		}
 		if len(rawPrev) > 0 {
 			var prev c.DiscoveryDocument
 			if json.Unmarshal(rawPrev, &prev) != nil {
-				rows.Close()
 				return c.ErrUnavailable
 			}
 			item.prev = &prev
 		}
 		items = append(items, item)
+		return nil
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return safe(err)
+	if ids == nil {
+		rows, err := t.q.ListTeacherDiscoverySyncAll(t.ctx, school)
+		if err != nil {
+			return safe(err)
+		}
+		items = make([]candidate, 0, len(rows))
+		for _, r := range rows {
+			if err := addRow(r.ObjectData, r.CanonicalID, r.Marked, r.LastRevision, r.PrevData); err != nil {
+				return err
+			}
+		}
+	} else {
+		rows, err := t.q.ListTeacherDiscoverySyncByIDs(t.ctx, db.ListTeacherDiscoverySyncByIDsParams{
+			SchoolID: school,
+			Column2:  ids,
+		})
+		if err != nil {
+			return safe(err)
+		}
+		items = make([]candidate, 0, len(rows))
+		for _, r := range rows {
+			if err := addRow(r.ObjectData, r.CanonicalID, r.Marked, r.LastRevision, r.PrevData); err != nil {
+				return err
+			}
+		}
 	}
-	rows.Close()
 
 	for _, item := range items {
 		o := item.obj
-		ts := at
-		if !o.UpdatedAt.IsZero() && o.UpdatedAt.After(ts) {
-			ts = o.UpdatedAt
+		tsAt := at
+		if !o.UpdatedAt.IsZero() && o.UpdatedAt.After(tsAt) {
+			tsAt = o.UpdatedAt
 		}
 		visible := !o.Inactive && item.canonical == o.ID && item.marked
 		title := o.Name
@@ -140,12 +163,19 @@ func (t *transaction) syncTeacherDiscoveryAndActivity(school string, ids []strin
 			Title:    title,
 			SchoolID: o.SchoolID,
 			Visible:  visible,
-			At:       ts,
+			At:       tsAt,
 		}
-		if err := t.save(`INSERT INTO catalog.discovery_history(id,revision,data) VALUES($1,$2,$3)`, d, o.ID, rev); err != nil {
+		raw, err := encodeJSON(d)
+		if err != nil {
 			return err
 		}
-
+		if err := t.q.InsertDiscoveryHistory(t.ctx, db.InsertDiscoveryHistoryParams{
+			ID:       o.ID,
+			Revision: rev,
+			Data:     raw,
+		}); err != nil {
+			return safe(err)
+		}
 	}
 	if projManaged {
 		return nil
@@ -177,19 +207,21 @@ func (r *Repository) DiscoverySnapshot(ctx context.Context, cursor string, limit
 			return out, c.ErrInput
 		}
 	}
-	tx, e := r.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, e := r.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if e != nil {
 		return out, safe(e)
 	}
-	defer tx.Rollback()
-	var epoch int64
-	if e = tx.QueryRowContext(ctx, `SELECT revision FROM catalog.discovery_retention WHERE singleton`).Scan(&epoch); e != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+	epoch, e := q.GetDiscoveryRetentionEpoch(ctx)
+	if e != nil {
 		return out, safe(e)
 	}
 	if cursor == "" {
 		state.Epoch = epoch
 		state.Expires = time.Now().Add(5 * time.Minute)
-		if e = tx.QueryRowContext(ctx, `SELECT pg_current_snapshot()::text`).Scan(&state.Visibility); e != nil {
+		state.Visibility, e = q.GetCurrentSnapshot(ctx)
+		if e != nil {
 			return out, safe(e)
 		}
 	} else if epoch != state.Epoch {
@@ -198,8 +230,12 @@ func (r *Repository) DiscoverySnapshot(ctx context.Context, cursor string, limit
 	if len(state.Visibility) > 8192 || strings.ContainsAny(state.Visibility, "\n\r") {
 		return out, c.ErrUnavailable
 	}
-	t := &transaction{tx: tx, ctx: ctx}
-	rows, e := list[c.DiscoveryDocument](t, `SELECT data FROM (SELECT DISTINCT ON (id COLLATE "C") id,data FROM catalog.discovery_history WHERE id COLLATE "C">$2 COLLATE "C" AND pg_visible_in_snapshot(recorded_xid,$1::pg_snapshot) ORDER BY id COLLATE "C",revision DESC) latest ORDER BY id COLLATE "C" LIMIT $3`, state.Visibility, state.After, limit+1)
+	rawRows, e := q.ListDiscoverySnapshot(ctx, db.ListDiscoverySnapshotParams{
+		Column1: state.Visibility,
+		Column2: state.After,
+		Limit:   int32(limit + 1),
+	})
+	rows, e := decodeMany[c.DiscoveryDocument](rawRows, e)
 	if e != nil {
 		return out, e
 	}
@@ -213,5 +249,5 @@ func (r *Repository) DiscoverySnapshot(ctx context.Context, cursor string, limit
 		out.Next = base64.RawURLEncoding.EncodeToString(b)
 	}
 	out.Items = rows
-	return out, safe(tx.Commit())
+	return out, safe(tx.Commit(ctx))
 }

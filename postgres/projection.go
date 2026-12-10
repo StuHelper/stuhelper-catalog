@@ -2,22 +2,18 @@ package postgres
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
 )
 
-//go:embed projection_source.sql
-var projectionSourceSQL string
-
-//go:embed projection_build.sql
-var projectionBuildSQL string
+const projectionFormat = 2
+const projectionStepCount = 22
 
 func (t *transaction) touchProjection(school string) error {
 	if t.projectionSchools[school] {
@@ -26,10 +22,11 @@ func (t *transaction) touchProjection(school string) error {
 	if err := t.Lock("projection-source:" + school); err != nil {
 		return err
 	}
-	var permitted bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT CASE WHEN $2='' THEN
- NOT EXISTS(SELECT 1 FROM catalog.projection_imports WHERE school_id=$1 AND state<>'complete')
- ELSE EXISTS(SELECT 1 FROM catalog.projection_imports WHERE school_id=$1 AND attempt_id=$2 AND state='running' AND deadline>clock_timestamp()) END`, school, c.DirectoryImportID(t.ctx)).Scan(&permitted); err != nil {
+	permitted, err := t.q.CheckProjectionImportPermitted(t.ctx, db.CheckProjectionImportPermittedParams{
+		SchoolID: school,
+		Column2:  c.DirectoryImportID(t.ctx),
+	})
+	if err != nil {
 		return safe(err)
 	}
 	if !permitted {
@@ -43,19 +40,19 @@ func (t *transaction) touchProjection(school string) error {
 }
 
 func (t *transaction) DirectoryProjection(school string) (c.ProjectionReport, error) {
-	return read[c.ProjectionReport](t, `SELECT g.report FROM catalog.projection_heads h JOIN catalog.projection_generations g ON g.version=h.version WHERE h.school_id=$1`, school)
+	raw, err := t.q.GetDirectoryProjectionReport(t.ctx, school)
+	return decodeOne[c.ProjectionReport](raw, err)
 }
 
 func (t *transaction) CompletedDirectoryImport(school, batch string) (*c.ProjectionReport, error) {
 	if err := t.Lock("projection-source:" + school); err != nil {
 		return nil, err
 	}
-	report, err := read[c.ProjectionReport](t, `SELECT g.report
- FROM catalog.projection_imports i
- JOIN catalog.projection_heads h ON h.school_id=i.school_id
- JOIN catalog.projection_generations g ON g.version=h.version
- JOIN catalog.directory_revision r ON r.singleton AND r.revision=g.source_revision
- WHERE i.school_id=$1 AND i.batch=$2 AND i.state='complete'`, school, batch)
+	raw, err := t.q.GetCompletedDirectoryImport(t.ctx, db.GetCompletedDirectoryImportParams{
+		SchoolID: school,
+		Batch:    batch,
+	})
+	report, err := decodeOne[c.ProjectionReport](raw, err)
 	if errors.Is(err, c.ErrNotFound) {
 		return nil, nil
 	}
@@ -69,13 +66,13 @@ func (t *transaction) BeginDirectoryImport(school, batch, attempt string, at tim
 	if err := t.Lock("projection-source:" + school); err != nil {
 		return err
 	}
-	result, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.projection_imports(school_id,batch,attempt_id,state,started_at,updated_at,deadline)
- VALUES($1,$2,$5,'running',$3,$3,$4) ON CONFLICT(school_id) DO UPDATE SET batch=excluded.batch,attempt_id=excluded.attempt_id,state='running',started_at=excluded.started_at,updated_at=excluded.updated_at,deadline=excluded.deadline
- WHERE catalog.projection_imports.state<>'running' OR catalog.projection_imports.deadline<=$3`, school, batch, at, at.Add(2*time.Hour), attempt)
-	if err != nil {
-		return safe(err)
-	}
-	n, err := result.RowsAffected()
+	n, err := t.q.UpsertProjectionImportRunning(t.ctx, db.UpsertProjectionImportRunningParams{
+		SchoolID:  school,
+		Batch:     batch,
+		StartedAt: ts(at),
+		Deadline:  ts(at.Add(2 * time.Hour)),
+		AttemptID: attempt,
+	})
 	if err != nil {
 		return safe(err)
 	}
@@ -93,11 +90,12 @@ func (t *transaction) EndDirectoryImport(school, attempt string, success bool, a
 	if success {
 		state = "complete"
 	}
-	result, err := t.tx.ExecContext(t.ctx, `UPDATE catalog.projection_imports SET state=$3,updated_at=$4 WHERE school_id=$1 AND attempt_id=$2 AND state='running' AND ($3<>'complete' OR deadline>$4)`, school, attempt, state, at)
-	if err != nil {
-		return safe(err)
-	}
-	n, err := result.RowsAffected()
+	n, err := t.q.UpdateProjectionImportFinished(t.ctx, db.UpdateProjectionImportFinishedParams{
+		SchoolID:  school,
+		AttemptID: attempt,
+		State:     state,
+		UpdatedAt: ts(at),
+	})
 	if err != nil {
 		return safe(err)
 	}
@@ -111,30 +109,39 @@ func (t *transaction) SaveTermOrders(school string, terms []c.TermOrder) error {
 	if err := t.touchProjection(school); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(terms)
+	raw, err := encodeJSON(terms)
 	if err != nil {
-		return c.ErrInput
+		return err
 	}
-	var valid int
-	if err = t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM jsonb_array_elements($1::jsonb) item
- JOIN catalog.objects o ON o.id=item->>'id' AND o.school_id=$2 AND o.kind='term'`, string(raw), school).Scan(&valid); err != nil {
+	valid, err := t.q.CountValidTermOrderObjects(t.ctx, db.CountValidTermOrderObjectsParams{
+		Column1:  raw,
+		SchoolID: school,
+	})
+	if err != nil {
 		return safe(err)
 	}
-	if valid != len(terms) {
+	if int(valid) != len(terms) {
 		return c.ErrInput
 	}
 	for _, term := range terms {
-		if err := t.save(`INSERT INTO catalog.term_orders(school_id,id,sort_key,data) VALUES($1,$2,$3,$4)
- ON CONFLICT(id) DO UPDATE SET sort_key=excluded.sort_key,data=excluded.data WHERE catalog.term_orders.data IS DISTINCT FROM excluded.data`, term, school, term.ID, c.TermOrderKey(term.Year, term.Season)); err != nil {
+		encoded, err := encodeJSON(term)
+		if err != nil {
 			return err
+		}
+		if err := t.q.UpsertTermOrder(t.ctx, db.UpsertTermOrderParams{
+			SchoolID: school,
+			ID:       term.ID,
+			SortKey:  int32(c.TermOrderKey(term.Year, term.Season)),
+			Data:     encoded,
+		}); err != nil {
+			return safe(err)
 		}
 	}
 	return nil
 }
 
 func (t *transaction) projectionVersion(school string) (int64, error) {
-	var version int64
-	err := t.tx.QueryRowContext(t.ctx, `SELECT version FROM catalog.projection_heads WHERE school_id=$1`, school).Scan(&version)
+	version, err := t.q.GetProjectionHeadVersion(t.ctx, school)
 	if err != nil {
 		return 0, c.ErrUnavailable
 	}
@@ -151,8 +158,8 @@ func (t *transaction) projectionManaged(school string) (bool, error) {
 	if yes, ok := t.projectionManagedCache[school]; ok {
 		return yes, nil
 	}
-	var exists bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.projection_heads WHERE school_id=$1)`, school).Scan(&exists); err != nil {
+	exists, err := t.q.HasProjectionHead(t.ctx, school)
+	if err != nil {
 		return false, safe(err)
 	}
 	if t.projectionManagedCache == nil {
@@ -175,8 +182,8 @@ func (t *transaction) RebuildPublishedDirectory(school string, at time.Time) (*c
 	if c.DirectoryRebuildDeferred(t.ctx) {
 		return nil, nil
 	}
-	var exists bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.projection_heads WHERE school_id=$1)`, school).Scan(&exists); err != nil {
+	exists, err := t.q.HasProjectionHead(t.ctx, school)
+	if err != nil {
 		return nil, safe(err)
 	}
 	if !exists {
@@ -213,8 +220,10 @@ func (r *Repository) recordProjectionFailure(school string, err error) {
 	} else if errors.As(err, &df) && df.Reason == "lock_unavailable" {
 		reason = "lock_timeout"
 	}
-	if _, e := r.DB.ExecContext(ctx, `INSERT INTO catalog.projection_failures(school_id,failed_at,reason) VALUES($1,now(),$2)
- ON CONFLICT(school_id) DO UPDATE SET failed_at=excluded.failed_at,reason=excluded.reason`, school, reason); e != nil {
+	if e := db.New(r.Pool).UpsertProjectionFailure(ctx, db.UpsertProjectionFailureParams{
+		SchoolID: school,
+		Reason:   reason,
+	}); e != nil {
 		slog.Error("catalog projection failure could not be persisted", "reason", "database_unavailable")
 	}
 }
@@ -260,7 +269,13 @@ func (t *transaction) resolveEffectiveProjectionCutoff(policy c.DirectoryPolicy,
 func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy, at time.Time) (out c.ProjectionReport, err error) {
 	started := time.Now()
 	t.projectionAttempt = school
-	if _, err = t.tx.ExecContext(t.ctx, `SET LOCAL statement_timeout='100s'; SET LOCAL lock_timeout='10s'; SET LOCAL jit=off`); err != nil {
+	if err = t.q.SetProjectionBuildTimeouts(t.ctx); err != nil {
+		return out, safe(err)
+	}
+	if err = t.q.SetLockTimeout10s(t.ctx); err != nil {
+		return out, safe(err)
+	}
+	if err = t.q.SetLocalJitOff(t.ctx); err != nil {
 		return out, safe(err)
 	}
 	if err = t.touchProjection(school); err != nil {
@@ -269,8 +284,8 @@ func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy,
 	if err = t.Lock("projection-build"); err != nil {
 		return
 	}
-	var exists bool
-	if err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.objects WHERE id=$1 AND school_id=$1 AND kind='school' AND NOT COALESCE((data->'object'->>'inactive')::boolean,false))`, school).Scan(&exists); err != nil {
+	exists, err := t.q.HasActiveSchoolObject(t.ctx, school)
+	if err != nil {
 		return out, safe(err)
 	}
 	if !exists {
@@ -282,8 +297,7 @@ func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy,
 	out.Policy = c.DefaultDirectoryPolicy()
 	cutoffExplicit := policy != nil
 	if policy == nil {
-		var raw []byte
-		e := t.tx.QueryRowContext(t.ctx, `SELECT policy FROM catalog.projection_heads WHERE school_id=$1`, school).Scan(&raw)
+		raw, e := t.q.GetProjectionHeadPolicy(t.ctx, school)
 		if e == nil {
 			var decoded c.DirectoryPolicy
 			var wasExplicit bool
@@ -323,7 +337,7 @@ func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy,
 	if err = t.newProjectionGeneration(school, &out, at, nil, 0); err != nil {
 		return out, err
 	}
-	for index := range projectionSteps {
+	for index := range projectionStepCount {
 		if err = t.buildProjectionStep(school, &out, index); err != nil {
 			return out, err
 		}
@@ -342,30 +356,33 @@ func (t *transaction) RebuildDirectory(school string, policy *c.DirectoryPolicy,
 	return out, nil
 }
 
-const projectionFormat = 2
-
-var projectionSteps = strings.Split(projectionBuildSQL, "-- step\n")
-
-func (t *transaction) ensureMissingTermOrders(school string) (err error) {
-	if _, err = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.term_orders(school_id,id,sort_key,data)
- SELECT school_id,id,0,jsonb_build_object('id',id,'year',0,'season','','reason','missing_term_order') FROM catalog.objects
- WHERE school_id=$1 AND kind='term' ON CONFLICT(id) DO NOTHING`, school); err != nil {
-		return safe(err)
-	}
-	return nil
+func (t *transaction) ensureMissingTermOrders(school string) error {
+	return safe(t.q.InsertMissingTermOrders(t.ctx, school))
 }
 
-func (t *transaction) newProjectionGeneration(school string, out *c.ProjectionReport, at time.Time, step *int, base int64) (err error) {
+func (t *transaction) newProjectionGeneration(school string, out *c.ProjectionReport, at time.Time, step *int, base int64) error {
 	out.BuiltAt = at
-	if err = t.tx.QueryRowContext(t.ctx, `SELECT GREATEST($1::bigint,COALESCE(max(version),0)+1) FROM catalog.projection_generations`, at.UnixMilli()).Scan(&out.Version); err != nil {
+	version, err := t.q.NextProjectionVersion(t.ctx, at.UnixMilli())
+	if err != nil {
 		return safe(err)
 	}
+	out.Version = version
 	raw, _ := encodeHeadPolicy(out.Policy, t.projectionCutoffExplicit, t.effectiveProjectionCutoff(out.Policy))
-	if _, err = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.projection_generations(version,school_id,policy,source_revision,built_at,format_version,build_step,build_base)
- SELECT $1,$2,$3::jsonb,revision,$4,$5,$6,$7 FROM catalog.directory_revision WHERE singleton`, out.Version, school, string(raw), at, projectionFormat, step, base); err != nil {
-		return safe(err)
+	var stepVal *int32
+	if step != nil {
+		s := int32(*step)
+		stepVal = &s
 	}
-	return nil
+	baseVal := base
+	return safe(t.q.InsertProjectionGeneration(t.ctx, db.InsertProjectionGenerationParams{
+		Version:       out.Version,
+		SchoolID:      school,
+		Column3:       raw,
+		BuiltAt:       ts(at),
+		FormatVersion: projectionFormat,
+		BuildStep:     stepVal,
+		BuildBase:     &baseVal,
+	}))
 }
 
 func (t *transaction) effectiveProjectionCutoff(policy c.DirectoryPolicy) int {
@@ -375,25 +392,67 @@ func (t *transaction) effectiveProjectionCutoff(policy c.DirectoryPolicy) int {
 	return t.resolveEffectiveProjectionCutoff(policy, true)
 }
 
-func (t *transaction) buildProjectionStep(school string, out *c.ProjectionReport, index int) (err error) {
-	step := projectionSteps[index]
+func (t *transaction) execProjectionBuildStep(index int, school string, version int64, cutoff int32) error {
+	switch index {
+	case 0:
+		return t.q.ProjectionBuildStep01(t.ctx, db.ProjectionBuildStep01Params{Column1: school, Version: version, Column3: cutoff})
+	case 1:
+		return t.q.ProjectionBuildStep02(t.ctx, db.ProjectionBuildStep02Params{Column1: school, Version: version, Column3: cutoff})
+	case 2:
+		return t.q.ProjectionBuildStep03(t.ctx, db.ProjectionBuildStep03Params{Column1: school, Version: version, Column3: cutoff})
+	case 3:
+		return t.q.ProjectionBuildStep04(t.ctx, db.ProjectionBuildStep04Params{Column1: school, Version: version, Column3: cutoff})
+	case 4:
+		return t.q.ProjectionBuildStep05(t.ctx, db.ProjectionBuildStep05Params{Column1: school, Version: version, Column3: cutoff})
+	case 5:
+		return t.q.ProjectionBuildStep06(t.ctx, db.ProjectionBuildStep06Params{Column1: school, Version: version, Column3: cutoff})
+	case 6:
+		return t.q.ProjectionBuildStep07(t.ctx, db.ProjectionBuildStep07Params{Column1: school, Version: version, Column3: cutoff})
+	case 7:
+		return t.q.ProjectionBuildStep08(t.ctx, db.ProjectionBuildStep08Params{Column1: school, Version: version, Column3: cutoff})
+	case 8:
+		return t.q.ProjectionBuildStep09(t.ctx, db.ProjectionBuildStep09Params{Column1: school, Version: version, Column3: cutoff})
+	case 9:
+		return t.q.ProjectionBuildStep10(t.ctx, db.ProjectionBuildStep10Params{Column1: school, Version: version, Column3: cutoff})
+	case 10:
+		return t.q.ProjectionBuildStep11(t.ctx, db.ProjectionBuildStep11Params{Column1: school, Version: version, Column3: cutoff})
+	case 11:
+		return t.q.ProjectionBuildStep12(t.ctx, db.ProjectionBuildStep12Params{Column1: school, Version: version, Column3: cutoff})
+	case 12:
+		return t.q.ProjectionBuildStep13(t.ctx, db.ProjectionBuildStep13Params{Column1: school, Version: version, Column3: cutoff})
+	case 13:
+		return t.q.ProjectionBuildStep14(t.ctx, db.ProjectionBuildStep14Params{Column1: school, Version: version, Column3: cutoff})
+	case 14:
+		return t.q.ProjectionBuildStep15(t.ctx, db.ProjectionBuildStep15Params{Column1: school, Version: version, Column3: cutoff})
+	case 15:
+		return t.q.ProjectionBuildStep16(t.ctx, db.ProjectionBuildStep16Params{Column1: school, Version: version, Column3: cutoff})
+	case 16:
+		return t.q.ProjectionBuildStep17(t.ctx, db.ProjectionBuildStep17Params{SchoolID: school, Version: version, Column3: cutoff})
+	case 17:
+		return t.q.ProjectionBuildStep18(t.ctx, db.ProjectionBuildStep18Params{ID: school, Version: version, Column3: cutoff})
+	case 18:
+		return t.q.ProjectionBuildStep19(t.ctx, db.ProjectionBuildStep19Params{Column1: school, Version: version, Column3: cutoff})
+	case 19:
+		return t.q.ProjectionBuildStep20(t.ctx, db.ProjectionBuildStep20Params{SchoolID: school, Version: version, Column3: cutoff})
+	case 20:
+		return t.q.ProjectionBuildStep21(t.ctx, db.ProjectionBuildStep21Params{SchoolID: school, Version: version, Column3: cutoff})
+	case 21:
+		return t.q.ProjectionBuildStep22(t.ctx, db.ProjectionBuildStep22Params{Column1: school, Version: version, Column3: cutoff})
+	default:
+		return c.ErrUnavailable
+	}
+}
+
+func (t *transaction) buildProjectionStep(school string, out *c.ProjectionReport, index int) error {
 	stepStarted := time.Now()
-	step = strings.TrimSpace(step)
-	prefix := `WITH _projection_args AS (SELECT $1::text AS school,$2::bigint AS version,$3::integer AS cutoff) `
-	if strings.Contains(step, "FROM projection_source ") {
-		prefix += ", projection_source AS NOT MATERIALIZED (" + projectionSourceSQL + ") "
-	}
-	if strings.HasPrefix(step, "WITH ") {
-		step = "," + strings.TrimPrefix(step, "WITH ")
-	}
-	if _, e := t.tx.ExecContext(t.ctx, prefix+step, school, out.Version, t.effectiveProjectionCutoff(out.Policy)); e != nil {
+	if e := t.execProjectionBuildStep(index, school, out.Version, int32(t.effectiveProjectionCutoff(out.Policy))); e != nil {
 		slog.ErrorContext(t.ctx, "catalog projection build failed", "step", index+1, "reason", projectionErrorCode(e))
 		return safe(e)
 	}
 	if index == 0 {
 		// Department objects belong to the first build step. Assign their
 		// ranks before constructing facets and the cached default pages.
-		if _, err := t.tx.ExecContext(t.ctx, "SELECT catalog.rank_projection_departments($1)", out.Version); err != nil {
+		if err := t.q.RankProjectionDepartments(t.ctx, out.Version); err != nil {
 			return safe(err)
 		}
 	}
@@ -402,7 +461,7 @@ func (t *transaction) buildProjectionStep(school string, out *c.ProjectionReport
 	if index == 5 {
 		// Sports and category rules join against the classes just inserted.
 		// Analyze them before planning those joins, including on the first build.
-		if _, err := t.tx.ExecContext(t.ctx, `SELECT catalog.analyze_directory_projection()`); err != nil {
+		if err := t.q.AnalyzeDirectoryProjection(t.ctx); err != nil {
 			return safe(err)
 		}
 		if e := t.applyDisplayPolicy(school, out); e != nil {
@@ -416,23 +475,25 @@ func (t *transaction) buildProjectionStep(school string, out *c.ProjectionReport
 	// them. Refresh after bulk phases to avoid repeated full-scan join plans.
 	switch index + 1 {
 	case 1, 2, 6, 7, 9, 12, 17:
-		if _, e := t.tx.ExecContext(t.ctx, `SELECT catalog.analyze_directory_projection()`); e != nil {
+		if e := t.q.AnalyzeDirectoryProjection(t.ctx); e != nil {
 			return safe(e)
 		}
 	}
 	return nil
 }
 
-func (t *transaction) prepareProjection(school string, out *c.ProjectionReport) (err error) {
+func (t *transaction) prepareProjection(school string, out *c.ProjectionReport) error {
 	// Keep category objects and course membership available to detail reads.
 	// Only the published filter options are suppressed.
 	if len(out.Policy.HiddenCategoryNames) > 0 {
-		if _, err = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.projection_options
- WHERE version=$1 AND owner_kind='course' AND kind='category' AND lower(btrim(name))=ANY($2::text[])`, out.Version, normalizedNames(out.Policy.HiddenCategoryNames)); err != nil {
+		if err := t.q.DeleteHiddenCategoryProjectionOptions(t.ctx, db.DeleteHiddenCategoryProjectionOptionsParams{
+			Version: out.Version,
+			Column2: normalizedNames(out.Policy.HiddenCategoryNames),
+		}); err != nil {
 			return safe(err)
 		}
 	}
-	if err = t.validateProjection(school, out); err != nil {
+	if err := t.validateProjection(school, out); err != nil {
 		return err
 	}
 	for _, kind := range []string{"course", "teacher"} {
@@ -440,96 +501,107 @@ func (t *transaction) prepareProjection(school string, out *c.ProjectionReport) 
 		if e != nil {
 			return e
 		}
-		if _, e = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.projection_selections(version,kind,data) SELECT $1,$2,selected.data FROM (`+query+`) selected(data)`, args...); e != nil {
+		var raw []byte
+		if e = t.tx.QueryRow(t.ctx, query, args...).Scan(&raw); e != nil {
+			return safe(e)
+		}
+		if e = t.q.InsertProjectionSelection(t.ctx, db.InsertProjectionSelectionParams{
+			Version: out.Version,
+			Kind:    kind,
+			Data:    raw,
+		}); e != nil {
 			return safe(e)
 		}
 	}
-	var selectionsValid bool
-	if err = t.tx.QueryRowContext(t.ctx, `SELECT count(*)=2 AND bool_and(octet_length(data::text)<=33554432)
- FROM catalog.projection_selections WHERE version=$1`, out.Version).Scan(&selectionsValid); err != nil {
+	selectionsValid, err := t.q.CheckProjectionSelectionsValid(t.ctx, out.Version)
+	if err != nil {
 		return safe(err)
 	}
 	if !selectionsValid {
 		return c.ErrUnavailable
 	}
-	if _, err = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.projection_documents(version,id,data)
- SELECT $2,latest.id,latest.data || jsonb_build_object('revision',$2,'title','','visible',false,'code','','aliases','[]'::jsonb,'english_name','','former_codes','[]'::jsonb,'former_names','[]'::jsonb,'at',g.built_at)
- FROM (SELECT DISTINCT ON (h.id) h.id,h.data FROM catalog.discovery_history h JOIN catalog.objects o ON o.id=h.id WHERE o.school_id=$1 ORDER BY h.id,h.revision DESC) latest
- JOIN catalog.projection_generations g ON g.version=$2
- WHERE NOT EXISTS(SELECT 1 FROM catalog.projection_heads ph WHERE ph.school_id=$1)
-   AND EXISTS (SELECT 1 FROM catalog.outbox e WHERE e.data->>'type'='catalog.discovery.v1' AND e.data->>'subject'=latest.id AND (e.data->'data'->>'visible')::boolean)
-   AND (latest.data->>'visible')::boolean
-   AND NOT EXISTS(SELECT 1 FROM catalog.projection_documents n WHERE n.version=$2 AND n.id=latest.id)`, school, out.Version); err != nil {
+	if err = t.q.InsertInitialProjectionTombstones(t.ctx, db.InsertInitialProjectionTombstonesParams{
+		SchoolID: school,
+		Version:  out.Version,
+	}); err != nil {
 		return safe(err)
 	}
-	if err = t.tx.QueryRowContext(t.ctx, `SELECT
- (SELECT count(*) FROM catalog.projection_relations WHERE version=$1),
- (SELECT count(*) FROM catalog.projection_teaching_history WHERE version=$1),
- (SELECT count(*) FROM catalog.projection_summaries WHERE version=$1),
- (SELECT count(*) FROM catalog.projection_documents WHERE version=$1),
- (SELECT count(*) FROM catalog.projection_aliases WHERE version=$1),
- (SELECT count(*) FROM catalog.projection_selections WHERE version=$1)`, out.Version).Scan(&out.Relations, &out.TeachingHistory, &out.Summaries, &out.Documents, &out.Aliases, &out.Selections); err != nil {
+	counts, err := t.q.GetProjectionPrepareCounts(t.ctx, out.Version)
+	if err != nil {
 		return safe(err)
 	}
+	out.Relations = counts.Relations
+	out.TeachingHistory = counts.TeachingHistory
+	out.Summaries = counts.Summaries
+	out.Documents = counts.Documents
+	out.Aliases = counts.Aliases
+	out.Selections = counts.Selections
 	out.Rows = out.SportsClasses + out.SportsSourceCourses + out.Objects + out.Variants + out.Relations + out.TeachingHistory + out.Options + out.Summaries + out.Documents + out.Aliases + out.Selections
-	var selectionBytes int64
-	if err = t.tx.QueryRowContext(t.ctx, `SELECT COALESCE(sum(pg_column_size(s)),0) FROM catalog.projection_selections s WHERE version=$1`, out.Version).Scan(&selectionBytes); err != nil {
+	selectionBytes, err := t.q.GetProjectionSelectionBytes(t.ctx, out.Version)
+	if err != nil {
 		return safe(err)
 	}
 	out.Bytes += selectionBytes
-	if err = t.tx.QueryRowContext(t.ctx, `SELECT sum(pg_total_relation_size(('catalog.'||name)::regclass)) FROM
- unnest(ARRAY['projection_generations','projection_heads','projection_objects','projection_sports_sources','projection_sports_classes','projection_variants','projection_relations','projection_teaching_history','projection_options','projection_aliases','projection_summaries','projection_documents','projection_selections']) name`).Scan(&out.StorageBytes); err != nil {
+	out.StorageBytes, err = t.q.GetProjectionStorageBytes(t.ctx)
+	if err != nil {
 		return safe(err)
 	}
 	return nil
 }
 
-func (t *transaction) pruneProjection(school string, version int64) (err error) {
+func (t *transaction) pruneProjection(school string, version int64) error {
 	// Keep the candidate and the latest other published generation. Drafts
 	// have separate ownership and are invisible to published reads.
-	_, err = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.projection_generations WHERE school_id=$1 AND build_step IS NULL
- AND version<>$2 AND version NOT IN (SELECT version FROM catalog.projection_heads WHERE school_id=$1)`, school, version)
-	if err != nil {
+	if err := t.q.DeleteOldProjectionGenerations(t.ctx, db.DeleteOldProjectionGenerationsParams{
+		SchoolID: school,
+		Version:  version,
+	}); err != nil {
 		return safe(err)
 	}
-	_, err = t.tx.ExecContext(t.ctx, `SELECT catalog.analyze_directory_projection()`)
-	return safe(err)
+	return safe(t.q.AnalyzeDirectoryProjection(t.ctx))
 }
 
-func (t *transaction) publishProjection(school string, out *c.ProjectionReport, at time.Time) (err error) {
-	if err = t.publishProjectionChanges(school, out, at); err != nil {
+func (t *transaction) publishProjection(school string, out *c.ProjectionReport, at time.Time) error {
+	if err := t.publishProjectionChanges(school, out, at); err != nil {
 		return err
 	}
 	return t.publishProjectionHead(school, out)
 }
 
-func (t *transaction) publishProjectionChanges(school string, out *c.ProjectionReport, at time.Time) (err error) {
-	if err = t.publishProjectionDocuments(school, out.Version, at); err != nil {
+func (t *transaction) publishProjectionChanges(school string, out *c.ProjectionReport, at time.Time) error {
+	if err := t.publishProjectionDocuments(school, out.Version, at); err != nil {
 		return err
 	}
-	if err = t.syncProjectedActivityVisibility(school, out.Version, at); err != nil {
-		return err
-	}
-	return nil
+	return t.syncProjectedActivityVisibility(school, out.Version, at)
 }
 
-func (t *transaction) publishProjectionHead(school string, out *c.ProjectionReport) (err error) {
+func (t *transaction) publishProjectionHead(school string, out *c.ProjectionReport) error {
 	raw, err := encodeHeadPolicy(out.Policy, t.projectionCutoffExplicit, t.effectiveProjectionCutoff(out.Policy))
 	if err != nil {
 		return c.ErrInput
 	}
-	if _, err = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.projection_heads(school_id,version,policy) VALUES($1,$2,$3::jsonb)
- ON CONFLICT(school_id) DO UPDATE SET version=excluded.version,policy=excluded.policy`, school, out.Version, string(raw)); err != nil {
+	if err = t.q.UpsertProjectionHead(t.ctx, db.UpsertProjectionHeadParams{
+		SchoolID: school,
+		Version:  out.Version,
+		Column3:  raw,
+	}); err != nil {
 		return safe(err)
 	}
 	if t.projectionManagedCache == nil {
 		t.projectionManagedCache = map[string]bool{}
 	}
 	t.projectionManagedCache[school] = true
-	if _, err = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.projection_failures WHERE school_id=$1`, school); err != nil {
+	if err = t.q.DeleteProjectionFailure(t.ctx, school); err != nil {
 		return safe(err)
 	}
-	return t.save(`UPDATE catalog.projection_generations SET report=$2,build_step=NULL WHERE version=$1`, out, out.Version)
+	encoded, err := encodeJSON(out)
+	if err != nil {
+		return err
+	}
+	return safe(t.q.FinishProjectionGenerationReport(t.ctx, db.FinishProjectionGenerationReportParams{
+		Version: out.Version,
+		Report:  encoded,
+	}))
 }
 
 func projectionErrorCode(err error) string {
@@ -542,46 +614,43 @@ func projectionErrorCode(err error) string {
 }
 
 func (t *transaction) validateProjection(school string, out *c.ProjectionReport) error {
-	err := t.tx.QueryRowContext(t.ctx, `SELECT count(*),count(*) FILTER(WHERE kind='course' AND visible),count(*) FILTER(WHERE kind='teacher' AND visible),
- count(*) FILTER(WHERE kind='teacher' AND teaching),count(*) FILTER(WHERE kind='teacher' AND official),count(*) FILTER(WHERE kind='teacher' AND teaching AND official),
- COALESCE(sum(pg_column_size(o)),0) FROM catalog.projection_objects o WHERE version=$1`, out.Version).Scan(&out.Objects, &out.Courses, &out.Teachers, &out.Marks.Teaching, &out.Marks.Official, &out.Marks.Both, &out.Bytes)
+	stats, err := t.q.GetProjectionObjectValidationStats(t.ctx, out.Version)
 	if err != nil {
 		return safe(err)
 	}
+	out.Objects = stats.Objects
+	out.Courses = stats.Courses
+	out.Teachers = stats.Teachers
+	out.Marks.Teaching = int(stats.Teaching)
+	out.Marks.Official = int(stats.Official)
+	out.Marks.Both = int(stats.BothMarks)
+	out.Bytes = stats.Bytes
 	out.Marks.Eligible = int(out.Teachers)
 	if out.Objects > 1000000 || out.Courses > 100000 || out.Teachers > 100000 {
 		return c.ErrUnavailable
 	}
-	var extra int64
-	err = t.tx.QueryRowContext(t.ctx, `SELECT COALESCE(sum(bytes),0) FROM (
- SELECT pg_column_size(v) AS bytes FROM catalog.projection_variants v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_relations v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_teaching_history v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_options v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_aliases v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_summaries v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_documents v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_sports_sources v WHERE version=$1
- UNION ALL SELECT pg_column_size(v) FROM catalog.projection_sports_classes v WHERE version=$1) sizes`, out.Version).Scan(&extra)
+	extra, err := t.q.GetProjectionExtraBytes(t.ctx, out.Version)
 	if err != nil {
 		return safe(err)
 	}
 	out.Bytes += extra
-	err = t.tx.QueryRowContext(t.ctx, `SELECT (SELECT count(*) FROM catalog.projection_variants WHERE version=$1),
- (SELECT count(*) FROM catalog.projection_options WHERE version=$1),
- (SELECT count(*) FROM catalog.objects o LEFT JOIN catalog.term_orders tr ON tr.id=o.id AND tr.school_id=o.school_id
- WHERE o.school_id=$2 AND o.kind='term' AND COALESCE(tr.sort_key,0)=0)`, out.Version, school).Scan(&out.Variants, &out.Options, &out.InvalidTerms)
+	counts, err := t.q.GetProjectionValidationCounts(t.ctx, db.GetProjectionValidationCountsParams{
+		Version:  out.Version,
+		SchoolID: school,
+	})
 	if err != nil {
 		return safe(err)
 	}
+	out.Variants = counts.Variants
+	out.Options = counts.Options
+	out.InvalidTerms = counts.InvalidTerms
 	if out.Variants > 500000 {
 		return c.ErrUnavailable
 	}
-	var valid bool
-	err = t.tx.QueryRowContext(t.ctx, `SELECT NOT EXISTS(SELECT 1 FROM catalog.projection_objects o WHERE o.version=$1 AND o.visible AND
- ((o.kind='course' AND NOT EXISTS(SELECT 1 FROM catalog.projection_variants v WHERE v.version=$1 AND v.course_id=o.id AND v.offering_id<>''))
- OR (o.kind='teacher' AND NOT(o.teaching OR o.official OR o.verified_homepage)))) AND
- NOT EXISTS(SELECT 1 FROM catalog.projection_variants v WHERE v.version=$1 AND v.offering_id<>'' AND v.term_key<$2)`, out.Version, t.effectiveProjectionCutoff(out.Policy)).Scan(&valid)
+	valid, err := t.q.CheckProjectionInvariants(t.ctx, db.CheckProjectionInvariantsParams{
+		Version: out.Version,
+		Column2: int32(t.effectiveProjectionCutoff(out.Policy)),
+	})
 	if err != nil {
 		return safe(err)
 	}
@@ -594,29 +663,89 @@ func (t *transaction) validateProjection(school string, out *c.ProjectionReport)
 func (t *transaction) publishProjectionDocuments(school string, version int64, at time.Time) error {
 	// Unchanged documents retain their search revision. A search-visible change
 	// receives the generation revision and its outbox event atomically.
-	_, err := t.tx.ExecContext(t.ctx, `UPDATE catalog.projection_documents n SET data=old.data
- FROM catalog.projection_heads h JOIN catalog.projection_documents old ON old.version=h.version
- WHERE h.school_id=$1 AND n.version=$2 AND n.id=old.id AND (n.data-'revision'-'at')=(old.data-'revision'-'at')`, school, version)
-	if err != nil {
+	if err := t.q.CarryForwardUnchangedProjectionDocuments(t.ctx, db.CarryForwardUnchangedProjectionDocumentsParams{
+		SchoolID: school,
+		Version:  version,
+	}); err != nil {
 		return safe(err)
 	}
 	after := ""
+	enqueued := false
+	lockedBulk := false
 	for {
-		docs, err := list[c.DiscoveryDocument](t, `SELECT data FROM catalog.projection_documents WHERE version=$1 AND (data->>'revision')::bigint=$1 AND id>$2 ORDER BY id LIMIT 500`, version, after)
+		rawDocs, err := t.q.ListChangedProjectionDocuments(t.ctx, db.ListChangedProjectionDocumentsParams{
+			Version: version,
+			ID:      after,
+		})
+		docs, err := decodeMany[c.DiscoveryDocument](rawDocs, err)
 		if err != nil {
 			return err
 		}
 		if len(docs) == 0 {
 			break
 		}
+		if !lockedBulk {
+			// Acquire the single exclusive outbox bulk gate once per transaction so
+			// concurrent single-aggregate Queue.Enqueue calls cannot commit ahead of
+			// this batch, without exhausting max_locks_per_transaction.
+			if err := t.q.LockOutboxExclusive(t.ctx); err != nil {
+				return safe(err)
+			}
+			lockedBulk = true
+		}
+		// Batch insert discovery outbox rows under the already-held school projection
+		// lock so large rebuilds do not exhaust PostgreSQL max_locks_per_transaction.
+		batch := make([]c.Envelope, 0, len(docs))
 		for _, d := range docs {
 			id := fmt.Sprintf("projection:%d:%s", version, d.Target.ID)
-			if err := t.saveEnvelope(c.Envelope{SpecVersion: "1.0", ID: id, Source: "catalog", Type: "catalog.discovery.v1", Subject: d.Target.ID, Time: at,
-				Data: c.ResultData{EnglishName: d.EnglishName, FormerCodes: d.FormerCodes, FormerNames: d.FormerNames, TeacherIDs: d.TeacherIDs, Revision: d.Revision, Target: &d.Target, Title: &d.Title, SchoolID: &d.SchoolID, Visible: &d.Visible, Code: d.Code, Aliases: d.Aliases, Ratings: &d.Ratings, At: &d.At}}); err != nil {
-				return err
+			env := c.Envelope{
+				SpecVersion: "1.0",
+				ID:          id,
+				Source:      "catalog",
+				Type:        "catalog.discovery.v1",
+				Subject:     d.Target.ID,
+				Time:        at,
+				Data: c.ResultData{
+					EnglishName: d.EnglishName,
+					FormerCodes: d.FormerCodes,
+					FormerNames: d.FormerNames,
+					TeacherIDs:  d.TeacherIDs,
+					Revision:    d.Revision,
+					Target:      &d.Target,
+					Title:       &d.Title,
+					SchoolID:    &d.SchoolID,
+					Visible:     &d.Visible,
+					Code:        d.Code,
+					Aliases:     d.Aliases,
+					Ratings:     &d.Ratings,
+					At:          &d.At,
+				},
 			}
+			if env.ID == "" || len(env.ID) > 200 || env.Subject == "" || env.Time.IsZero() || env.Data.Revision < 1 {
+				return c.ErrInput
+			}
+			batch = append(batch, env)
 		}
+		rawBatch, err := encodeJSON(batch)
+		if err != nil {
+			return err
+		}
+		if err := t.q.EnqueueOutboxEventsBatch(t.ctx, rawBatch); err != nil {
+			return safe(err)
+		}
+		enqueued = true
 		after = docs[len(docs)-1].Target.ID
+	}
+	if enqueued {
+		if err := t.q.NotifyChannelPayload(t.ctx, db.NotifyChannelPayloadParams{
+			Column1: "stuhelper_outbox",
+			Column2: "catalog",
+		}); err != nil {
+			return safe(err)
+		}
+		if err := t.q.NotifyChannel(t.ctx, c.OutboxChannel); err != nil {
+			return safe(err)
+		}
 	}
 	return nil
 }

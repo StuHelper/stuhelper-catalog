@@ -73,7 +73,7 @@ func TestHomepagePartialScopeAndReplay(t *testing.T) {
 		}
 	}
 	var intact bool
-	if err := db.QueryRow(`SELECT (SELECT count(*) FROM catalog.teacher_homepage_sites)=3 AND
+	if err := db.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM catalog.teacher_homepage_sites)=3 AND
  (SELECT count(*) FROM catalog.teacher_unmatched_sites)=2 AND (SELECT count(*) FROM catalog.teacher_homepage_photos)=1`).Scan(&intact); err != nil || !intact {
 		t.Fatal(intact, err)
 	}

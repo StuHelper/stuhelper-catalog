@@ -2,31 +2,24 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 const teacherHomepageBodyImageBudget int64 = 2 << 30
 
 var _ c.TeacherHomepageBodyMediaTransaction = (*transaction)(nil)
 
-// verifiedBodyImage compares the stored image with the import's metadata. A
-// site never inherits another image merely by carrying its digest.
-const verifiedBodyImage = `item->>'kind'='image' AND i.image_id=item->'image'->>'id' AND i.media_type=item->'image'->>'content_type'
- AND i.width::text=item->'image'->>'width' AND i.height::text=item->'image'->>'height'
- AND i.size_bytes::text=item->'image'->>'size_bytes'`
-
-const hasBodyImageRef = `SELECT 1 FROM catalog.teacher_homepage_body_refs r
- JOIN catalog.teacher_homepage_body_images i ON i.image_id=r.image_id AND ` + verifiedBodyImage + `
- WHERE r.school_id=s.school_id AND r.site_id=s.site_id AND r.source_url=s.url`
-
 func (t *transaction) TeacherHomepageBodyMedia(school, teacherID string) ([]c.TeacherHomepageBodyMedia, error) {
-	var raw []byte
-	e := t.tx.QueryRowContext(t.ctx, `SELECT s.body_media`+homepageTeacherFrom()+homepageTeacherWhere(), school, teacherID).Scan(&raw)
-	if errors.Is(e, sql.ErrNoRows) {
+	raw, e := t.q.GetTeacherHomepageBodyMedia(t.ctx, db.GetTeacherHomepageBodyMediaParams{
+		SchoolID: school,
+		ID:       teacherID,
+	})
+	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {
@@ -40,15 +33,23 @@ func (t *transaction) TeacherHomepageBodyMedia(school, teacherID string) ([]c.Te
 }
 
 func (t *transaction) TeacherHomepageBodyImage(school, teacherID, imageID string, loadBytes bool) (c.TeacherHomepageImage, error) {
-	var out c.TeacherHomepageImage
-	columns := `i.image_id,i.media_type,i.width,i.height,i.size_bytes`
-	args := []any{&out.ID, &out.MediaType, &out.Width, &out.Height, &out.SizeBytes}
-	err := t.tx.QueryRowContext(t.ctx, `SELECT `+columns+homepageTeacherFrom()+`
- JOIN catalog.teacher_homepage_body_refs r ON r.school_id=s.school_id AND r.site_id=s.site_id AND r.source_url=s.url
- JOIN catalog.teacher_homepage_body_images i ON i.image_id=r.image_id`+homepageTeacherWhere()+` AND i.image_id=$3`,
-		school, teacherID, imageID).Scan(args...)
-	if err != nil || !loadBytes {
-		return out, safe(err)
+	row, err := t.q.GetTeacherHomepageBodyImageMeta(t.ctx, db.GetTeacherHomepageBodyImageMetaParams{
+		SchoolID: school,
+		ID:       teacherID,
+		ImageID:  imageID,
+	})
+	if err != nil {
+		return c.TeacherHomepageImage{}, safe(err)
+	}
+	out := c.TeacherHomepageImage{
+		ID:        row.ImageID,
+		MediaType: row.MediaType,
+		Width:     int(row.Width),
+		Height:    int(row.Height),
+		SizeBytes: int64(row.SizeBytes),
+	}
+	if !loadBytes {
+		return out, nil
 	}
 	return t.readImage(c.TeacherImageKey{Kind: c.BodyImageObject, Digest: imageID}, out)
 }
@@ -62,11 +63,7 @@ func (t *transaction) TeacherHomepageBodyImageQuotaExceeded() bool {
 // copies. Reclaim unreferenced bytes before admitting any new copies. Every
 // write shares the outer snapshot transaction, including the old refs' removal.
 func (t *transaction) replaceTeacherHomepageBodyMedia(in c.TeacherSiteSnapshot, budget int64) error {
-	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_homepage_body_refs r USING catalog.teacher_homepage_sites s
- WHERE r.school_id=$1 AND s.school_id=r.school_id AND s.site_id=r.site_id AND (r.source_url<>s.url OR NOT EXISTS (
- SELECT 1 FROM jsonb_array_elements(s.body_media) b(item)
- JOIN catalog.teacher_homepage_body_images i ON `+verifiedBodyImage+`
- WHERE i.image_id=r.image_id))`, in.SchoolID); err != nil {
+	if err := t.q.DeleteStaleTeacherBodyRefs(t.ctx, in.SchoolID); err != nil {
 		return safe(err)
 	}
 	retained, err := t.retainedBodyImageRefs(in.SchoolID)
@@ -82,13 +79,7 @@ func (t *transaction) replaceTeacherHomepageBodyMedia(in c.TeacherSiteSnapshot, 
 	}
 	// Keep ordering and the original page link if the image itself failed
 	// validation, was unavailable, or did not fit. Rewrite only affected sites.
-	_, err = t.tx.ExecContext(t.ctx, `UPDATE catalog.teacher_homepage_sites s SET body_media=(
- SELECT jsonb_agg(CASE WHEN item ? 'image' AND NOT EXISTS (`+hasBodyImageRef+`)
- THEN item-'image' ELSE item END ORDER BY ordinality)
- FROM jsonb_array_elements(s.body_media) WITH ORDINALITY b(item,ordinality))
- WHERE s.school_id=$1 AND EXISTS (
- SELECT 1 FROM jsonb_array_elements(s.body_media) b(item) WHERE item ? 'image' AND NOT EXISTS (`+hasBodyImageRef+`))`, in.SchoolID)
-	return safe(err)
+	return safe(t.q.StripMissingTeacherBodyImages(t.ctx, in.SchoolID))
 }
 
 type bodyImageSource struct {
@@ -96,20 +87,15 @@ type bodyImageSource struct {
 }
 
 func (t *transaction) retainedBodyImageRefs(school string) (map[bodyImageSource]bool, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT site_id,image_id FROM catalog.teacher_homepage_body_refs WHERE school_id=$1`, school)
+	rows, err := t.q.ListRetainedBodyImageRefs(t.ctx, school)
 	if err != nil {
 		return nil, safe(err)
 	}
-	defer rows.Close()
-	out := make(map[bodyImageSource]bool)
-	for rows.Next() {
-		var key bodyImageSource
-		if err := rows.Scan(&key.site, &key.digest); err != nil {
-			return nil, safe(err)
-		}
-		out[key] = true
+	out := make(map[bodyImageSource]bool, len(rows))
+	for _, r := range rows {
+		out[bodyImageSource{site: r.SiteID, digest: r.ImageID}] = true
 	}
-	return out, safe(rows.Err())
+	return out, nil
 }
 
 type bodyImageReference struct {
@@ -163,12 +149,17 @@ func (t *transaction) attachStoredBodyImages(in c.TeacherSiteSnapshot, retained 
 
 func (t *transaction) checkStoredBodyImage(in c.TeacherSiteSnapshot, img c.TeacherHomepageBodyImage) (bodyImageCheck, error) {
 	var check bodyImageCheck
-	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.teacher_homepage_body_images
- WHERE image_id=$1 AND media_type=$2 AND width=$3 AND height=$4 AND size_bytes=$5)`,
-		img.ID, img.MediaType, img.Width, img.Height, img.SizeBytes).Scan(&check.stored)
+	stored, err := t.q.HasStoredBodyImage(t.ctx, db.HasStoredBodyImageParams{
+		ImageID:   img.ID,
+		MediaType: img.MediaType,
+		Width:     int32(img.Width),
+		Height:    int32(img.Height),
+		SizeBytes: int32(img.SizeBytes),
+	})
 	if err != nil {
 		return check, safe(err)
 	}
+	check.stored = stored
 	if check.stored {
 		bytes, err := t.readVerifiedBodyImage(in, img)
 		check.verified = len(bytes) != 0
@@ -178,12 +169,11 @@ func (t *transaction) checkStoredBodyImage(in c.TeacherSiteSnapshot, img c.Teach
 }
 
 func (t *transaction) storeNewBodyImages(in c.TeacherSiteSnapshot, pending []bodyImageReference, retained map[bodyImageSource]bool, budget int64) error {
-	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_homepage_body_images i WHERE
- NOT EXISTS (SELECT 1 FROM catalog.teacher_homepage_body_refs r WHERE r.image_id=i.image_id)`); err != nil {
+	if err := t.q.DeleteOrphanBodyImages(t.ctx); err != nil {
 		return safe(err)
 	}
-	var used int64
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT COALESCE(sum(size_bytes),0) FROM catalog.teacher_homepage_body_images`).Scan(&used); err != nil {
+	used, err := t.q.SumBodyImageBytes(t.ctx)
+	if err != nil {
 		return safe(err)
 	}
 	checked := make(map[c.TeacherHomepageBodyImage]bool)
@@ -240,15 +230,22 @@ func (t *transaction) readVerifiedBodyImage(in c.TeacherSiteSnapshot, img c.Teac
 
 func (t *transaction) insertBodyImage(img c.TeacherHomepageBodyImage, data []byte) error {
 	return t.writeTeacherImage(c.TeacherImageKey{Kind: c.BodyImageObject, Digest: img.ID}, data, func(inline []byte) error {
-		_, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_homepage_body_images
- (image_id,media_type,width,height,size_bytes,data) VALUES($1,$2,$3,$4,$5,$6)`,
-			img.ID, img.MediaType, img.Width, img.Height, img.SizeBytes, inline)
-		return safe(err)
+		return safe(t.q.InsertBodyImage(t.ctx, db.InsertBodyImageParams{
+			ImageID:   img.ID,
+			MediaType: img.MediaType,
+			Width:     int32(img.Width),
+			Height:    int32(img.Height),
+			SizeBytes: int32(img.SizeBytes),
+			Data:      inline,
+		}))
 	})
 }
 
 func (t *transaction) insertBodyImageRef(school string, ref bodyImageReference) error {
-	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_homepage_body_refs(school_id,site_id,image_id,source_url)
- VALUES($1,$2,$3,$4)`, school, ref.source.site, ref.source.digest, ref.url)
-	return safe(err)
+	return safe(t.q.InsertBodyImageRef(t.ctx, db.InsertBodyImageRefParams{
+		SchoolID:  school,
+		SiteID:    ref.source.site,
+		ImageID:   ref.source.digest,
+		SourceUrl: ref.url,
+	}))
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"slices"
 	"strings"
 	"testing"
@@ -151,13 +152,13 @@ func TestTeacherHomepageRequestRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	var role string
-	if err := repo.DB.QueryRow(`SELECT quote_ident(current_user)`).Scan(&role); err != nil {
+	if err := repo.Pool.QueryRow(context.Background(), `SELECT quote_ident(current_user)`).Scan(&role); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migration.Exec(`REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON catalog.teacher_homepage_requests FROM ` + role + `;
+	if _, err := migration.Exec(context.Background(), `REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON catalog.teacher_homepage_requests FROM `+role+`;
  GRANT INSERT(id,school_id,teacher_id,submitter,status,revision,created_at,data),
- UPDATE(status,revision,resolved_at,data) ON catalog.teacher_homepage_requests TO ` + role + `;
- REVOKE ALL ON TABLE catalog.teacher_homepage_request_holds FROM ` + role); err != nil {
+ UPDATE(status,revision,resolved_at,data) ON catalog.teacher_homepage_requests TO `+role+`;
+ REVOKE ALL ON TABLE catalog.teacher_homepage_request_holds FROM `+role); err != nil {
 		t.Fatal(err)
 	}
 	repo.RequireTeacherDirectory = true
@@ -215,17 +216,17 @@ func TestTeacherHomepageRequestRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := migration.Exec(`SELECT catalog.register_teacher_homepage_request_hold(
+	if _, err := migration.Exec(context.Background(), `SELECT catalog.register_teacher_homepage_request_hold(
  'held','synthetic-case-one','Order','Evidence','Case resolution',$1,$2,'issuer:governance')`, now.Add(time.Hour), now.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migration.Exec(`INSERT INTO catalog.teacher_homepage_request_holds
+	if _, err := migration.Exec(context.Background(), `INSERT INTO catalog.teacher_homepage_request_holds
  (request_id,reference,basis,purpose,end_condition,registered_at,review_at,retain_until) VALUES
  ('expired-hold','synthetic-case-two','Order','Evidence','End of term',$1,$2,$3)`,
 		expiredAt, now.Add(-2*time.Hour), now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.DB.Exec(`SELECT catalog.release_teacher_homepage_request_hold('held','issuer:teacher-owner')`); err == nil {
+	if _, err := repo.Pool.Exec(context.Background(), `SELECT catalog.release_teacher_homepage_request_hold('held','issuer:teacher-owner')`); err == nil {
 		t.Fatal("ordinary runtime must lack authority over legal holds")
 	}
 	if err := repo.Transaction(ctx, func(tx c.Transaction) error {
@@ -243,27 +244,27 @@ func TestTeacherHomepageRequestRetention(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migration.Exec(`INSERT INTO catalog.audit(id,data,audit_action,audit_target,audit_time) VALUES
+	if _, err := migration.Exec(context.Background(), `INSERT INTO catalog.audit(id,data,audit_action,audit_target,audit_time) VALUES
  ('unrelated:audit','{}','catalog.teacher-sites.decision-bind.v1','site/synthetic',$1)`, expiredAt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migration.Exec(`INSERT INTO catalog.teacher_homepage_controls(school_id,teacher_id,revision,page_visibility,rules,updated_at)
+	if _, err := migration.Exec(context.Background(), `INSERT INTO catalog.teacher_homepage_controls(school_id,teacher_id,revision,page_visibility,rules,updated_at)
  VALUES ('school','teacher',1,'hidden','[]',$1)`, expiredAt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migration.Exec(`INSERT INTO catalog.teacher_homepage_override_photos(school_id,teacher_id,photo_id,media_type,width,height,data)
+	if _, err := migration.Exec(context.Background(), `INSERT INTO catalog.teacher_homepage_override_photos(school_id,teacher_id,photo_id,media_type,width,height,data)
  VALUES ('school','teacher',$1,$2,$3,$4,$5)`, photo.ID, photo.MediaType, photo.Width, photo.Height, photo.Bytes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.PruneTeacherHomepageRequests(ctx); !errors.Is(err, c.ErrUnavailable) {
 		t.Fatalf("ordinary runtime must lack cleanup execution: %v", err)
 	}
-	maint := &postgres.Repository{DB: migration}
+	maint := &postgres.Repository{Pool: migration}
 	if n, err := maint.PruneTeacherHomepageRequests(ctx); n != 5 || err != nil {
 		t.Fatalf("first sweep must remove two expired requests and three feature audits: %d %v", n, err)
 	}
 	var requests, photos, replays, retainedDisplay, retainedPhoto int
-	if err := migration.QueryRow(`SELECT (SELECT count(*) FROM catalog.teacher_homepage_requests),
+	if err := migration.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM catalog.teacher_homepage_requests),
  (SELECT count(*) FROM catalog.teacher_homepage_request_photos),
  (SELECT count(*) FROM catalog.teacher_homepage_request_replays),
  (SELECT count(*) FROM catalog.teacher_homepage_controls WHERE page_visibility='hidden'),
@@ -276,7 +277,7 @@ func TestTeacherHomepageRequestRetention(t *testing.T) {
 			requests, photos, replays, retainedDisplay, retainedPhoto)
 	}
 	var dangling, retainedAudits int
-	if err := migration.QueryRow(`SELECT (SELECT count(*) FROM catalog.replays WHERE key=$1),
+	if err := migration.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM catalog.replays WHERE key=$1),
  (SELECT count(*) FROM catalog.audit WHERE id IN ('held:audit','recent:audit','unrelated:audit'))`, homepageRetentionReplayKey("expire")).
 		Scan(&dangling, &retainedAudits); err != nil || dangling != 0 || retainedAudits != 3 {
 		t.Fatalf("wrong receipt or audit retention: %d expired receipts, %d retained audits, %v", dangling, retainedAudits, err)
@@ -286,32 +287,32 @@ func TestTeacherHomepageRequestRetention(t *testing.T) {
 	}
 
 	// A governance hold pending commit serializes the audit sweep as well as its material deletion.
-	holdUpdate, err := migration.BeginTx(ctx, nil)
+	holdUpdate, err := migration.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holdUpdate.Rollback()
+	defer holdUpdate.Rollback(context.Background())
 	var released bool
-	if err := holdUpdate.QueryRow(`SELECT catalog.release_teacher_homepage_request_hold('held','issuer:governance')`).Scan(&released); err != nil || !released {
+	if err := holdUpdate.QueryRow(context.Background(), `SELECT catalog.release_teacher_homepage_request_hold('held','issuer:governance')`).Scan(&released); err != nil || !released {
 		t.Fatalf("governance could not release a valid hold: %t %v", released, err)
 	}
 	if n, err := maint.PruneTeacherHomepageRequests(ctx); n != 0 || err != nil {
 		t.Fatalf("sweep must defer while a hold changes: %d %v", n, err)
 	}
-	if err := holdUpdate.Commit(); err != nil {
+	if err := holdUpdate.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := maint.PruneTeacherHomepageRequests(ctx); n != 2 || err != nil {
 		t.Fatalf("released hold must allow expired request and its audit to be swept: %d %v", n, err)
 	}
 	var governanceAudits int
-	if err := migration.QueryRow(`SELECT count(*) FROM catalog.audit WHERE audit_action IN (
+	if err := migration.QueryRow(context.Background(), `SELECT count(*) FROM catalog.audit WHERE audit_action IN (
  'catalog.teacher-homepage-request.hold-registered.v1','catalog.teacher-homepage-request.hold-released.v1')
  AND audit_actor='issuer:governance' AND audit_target='teacher-homepage-request/held'`).Scan(&governanceAudits); err != nil || governanceAudits != 2 {
 		t.Fatalf("hold registration and release audit: %d %v", governanceAudits, err)
 	}
 
-	if _, err := migration.Exec(`INSERT INTO catalog.teacher_homepage_requests
+	if _, err := migration.Exec(context.Background(), `INSERT INTO catalog.teacher_homepage_requests
  (id,school_id,teacher_id,submitter,status,revision,created_at,resolved_at,data)
  SELECT 'expired-'||n,'school','teacher','issuer:teacher-owner','rejected',2,
  $1::timestamptz-interval '1 hour',$1,'{}' FROM generate_series(1,1001) n`, expiredAt); err != nil {
@@ -322,7 +323,7 @@ func TestTeacherHomepageRequestRetention(t *testing.T) {
 			t.Fatalf("cleanup batch size: got %d, want %d: %v", n, want, err)
 		}
 	}
-	if _, err := migration.Exec(`REVOKE UPDATE(data) ON catalog.teacher_homepage_requests FROM ` + role); err != nil {
+	if _, err := migration.Exec(context.Background(), `REVOKE UPDATE(data) ON catalog.teacher_homepage_requests FROM `+role); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.CheckRuntime(ctx); !errors.Is(err, c.ErrUnavailable) {

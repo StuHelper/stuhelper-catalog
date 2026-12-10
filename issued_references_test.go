@@ -2,6 +2,7 @@ package catalog_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ func TestIssuedCatalogReferencesProtectManualImportsAndExistingObjects(t *testin
 	service := &c.Service{Repo: repo, ReadAccess: &readAccess{}}
 	admin := c.Principal{Subject: "issuer:source-operator", Schools: []string{"school"}, CanImport: true}
 	reader := c.Principal{Subject: "issuer:student"}
-	if _, err := migration.Exec(`DROP TRIGGER IF EXISTS issue_public_object_reference ON catalog.objects; ALTER TABLE catalog.objects DROP COLUMN IF EXISTS public_reference`); err != nil {
+	if _, err := migration.Exec(context.Background(), `DROP TRIGGER IF EXISTS issue_public_object_reference ON catalog.objects; ALTER TABLE catalog.objects DROP COLUMN IF EXISTS public_reference; DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Import(ctx, admin, "original-import", c.Import{SchoolID: "school", SourceID: "manual-sheet", Revision: 1, FetchedAt: time.Now(), Objects: []c.Object{
@@ -39,7 +40,7 @@ func TestIssuedCatalogReferencesProtectManualImportsAndExistingObjects(t *testin
 	if err := repo.CheckIssuedReferences(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.DB.Exec(`UPDATE catalog.objects SET public_reference=gen_random_uuid() WHERE id='course-1'`); err == nil {
+	if _, err := repo.Pool.Exec(context.Background(), `UPDATE catalog.objects SET public_reference=gen_random_uuid() WHERE id='course-1'`); err == nil {
 		t.Fatal("the Catalog runtime role may overwrite public IDs")
 	}
 	codec, err := publicids.New(bytes.Repeat([]byte{7}, 32))

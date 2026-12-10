@@ -113,15 +113,15 @@ func TestActivityViewFailureTelemetryAndBoundedDedupRetention(t *testing.T) {
 		t.Fatal(e)
 	}
 	var runtimeRole string
-	if e := repo.DB.QueryRow(`SELECT current_user`).Scan(&runtimeRole); e != nil {
+	if e := repo.Pool.QueryRow(context.Background(), `SELECT current_user`).Scan(&runtimeRole); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := db.Exec(`REVOKE UPDATE ON catalog.view_retention FROM ` + runtimeRole); e != nil {
+	if _, e := db.Exec(context.Background(), `REVOKE UPDATE ON catalog.view_retention FROM `+runtimeRole); e != nil {
 		t.Fatal(e)
 	}
 	var logs bytes.Buffer
 	s.ActivityLogger = slog.New(slog.NewJSONHandler(&logs, nil))
-	if _, e := db.Exec(`ALTER TABLE catalog.outbox ADD CONSTRAINT fail_views CHECK(data->>'type'<>'discovery.activity.v2') NOT VALID`); e != nil {
+	if _, e := db.Exec(context.Background(), `ALTER TABLE catalog.outbox_events ADD CONSTRAINT fail_views CHECK(topic<>'discovery.activity.v2') NOT VALID`); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := s.Read(ctx, c.Principal{Subject: "private-user"}, "course"); e != nil {
@@ -131,10 +131,10 @@ func TestActivityViewFailureTelemetryAndBoundedDedupRetention(t *testing.T) {
 		t.Fatal(s.ViewMetrics(), logs.String())
 	}
 	var n int
-	if e := db.QueryRow(`SELECT count(*) FROM catalog.view_dedup`).Scan(&n); e != nil || n != 0 {
+	if e := db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.view_dedup`).Scan(&n); e != nil || n != 0 {
 		t.Fatal("failed write kept dedup", n, e)
 	}
-	if _, e := db.Exec(`ALTER TABLE catalog.outbox DROP CONSTRAINT fail_views`); e != nil {
+	if _, e := db.Exec(context.Background(), `ALTER TABLE catalog.outbox_events DROP CONSTRAINT fail_views`); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := s.Read(ctx, c.Principal{Subject: "private-user"}, "course"); e != nil {
@@ -146,11 +146,11 @@ func TestActivityViewFailureTelemetryAndBoundedDedupRetention(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	removed, e := (&postgres.Repository{DB: db}).PruneViewDedup(ctx, day, 2)
+	removed, e := (&postgres.Repository{Pool: db}).PruneViewDedup(ctx, day, 2)
 	if e != nil || removed != 2 {
 		t.Fatal(removed, e)
 	}
-	if e = db.QueryRow(`SELECT count(*) FROM catalog.view_dedup`).Scan(&n); e != nil || n != 4 {
+	if e = db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.view_dedup`).Scan(&n); e != nil || n != 4 {
 		t.Fatal(n, e)
 	}
 	now = day.AddDate(0, 0, -40)
@@ -162,7 +162,7 @@ func TestActivityViewFailureTelemetryAndBoundedDedupRetention(t *testing.T) {
 		t.Fatal("cleaned date accepted backfill")
 	}
 	var columns string
-	if e = db.QueryRow(`SELECT string_agg(column_name,',' ORDER BY column_name) FROM information_schema.columns WHERE table_schema='catalog' AND table_name='view_dedup'`).Scan(&columns); e != nil || columns != "day,digest" {
+	if e = db.QueryRow(context.Background(), `SELECT string_agg(column_name,',' ORDER BY column_name) FROM information_schema.columns WHERE table_schema='catalog' AND table_name='view_dedup'`).Scan(&columns); e != nil || columns != "day,digest" {
 		t.Fatal(columns, e)
 	}
 	now = day

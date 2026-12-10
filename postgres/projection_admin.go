@@ -2,11 +2,12 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 func (t *transaction) RecordProjectionAudit(v c.Event) error {
@@ -14,7 +15,8 @@ func (t *transaction) RecordProjectionAudit(v c.Event) error {
 }
 
 func (t *transaction) expireProjectionRebuild(school string, now time.Time) (*c.ProjectionRebuildRun, error) {
-	v, err := read[c.ProjectionRebuildRun](t, `SELECT data FROM catalog.projection_rebuild_runs WHERE school_id=$1 AND status IN ('queued','running') LIMIT 1`, school)
+	raw, err := t.q.GetActiveProjectionRebuildRun(t.ctx, school)
+	v, err := decodeOne[c.ProjectionRebuildRun](raw, err)
 	if errors.Is(err, c.ErrNotFound) {
 		return nil, nil
 	}
@@ -30,8 +32,16 @@ func (t *transaction) expireProjectionRebuild(school string, now time.Time) (*c.
 	if v.StartedAt != nil {
 		v.DurationMS = max(0, now.Sub(*v.StartedAt).Milliseconds())
 	}
-	if err := t.save(`UPDATE catalog.projection_rebuild_runs SET status=$2,data=$3 WHERE id=$1`, v, v.ID, v.Status); err != nil {
+	encoded, err := encodeJSON(v)
+	if err != nil {
 		return nil, err
+	}
+	if err := t.q.UpdateProjectionRebuildRun(t.ctx, db.UpdateProjectionRebuildRunParams{
+		ID:     v.ID,
+		Status: v.Status,
+		Data:   encoded,
+	}); err != nil {
+		return nil, safe(err)
 	}
 	if err := t.recordAudit(c.Event{
 		ID:       "projection-timeout:" + v.ID,
@@ -48,8 +58,11 @@ func (t *transaction) expireProjectionRebuild(school string, now time.Time) (*c.
 }
 
 func (t *transaction) ExpireDirectoryRebuildIfNeeded(school string, now time.Time) error {
-	var expired bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.projection_rebuild_runs WHERE school_id=$1 AND status IN ('queued','running') AND (data->>'deadline_at')::timestamptz<=$2)`, school, now).Scan(&expired); err != nil {
+	expired, err := t.q.HasExpiredProjectionRebuildRun(t.ctx, db.HasExpiredProjectionRebuildRunParams{
+		SchoolID: school,
+		Column2:  ts(now),
+	})
+	if err != nil {
 		return safe(err)
 	}
 	if !expired {
@@ -58,29 +71,31 @@ func (t *transaction) ExpireDirectoryRebuildIfNeeded(school string, now time.Tim
 	if err := t.Lock("projection-rebuild:" + school); err != nil {
 		return err
 	}
-	_, err := t.expireProjectionRebuild(school, now)
+	_, err = t.expireProjectionRebuild(school, now)
 	return err
 }
 
 func (t *transaction) DirectoryProjectionStatus(school string, _ time.Time) (c.DirectoryProjectionStatus, error) {
 	var out c.DirectoryProjectionStatus
-	if _, err := t.tx.ExecContext(t.ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`); err != nil {
+	if err := t.q.SetTxRepeatableRead(t.ctx); err != nil {
 		return out, safe(err)
 	}
-	var exists bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.objects WHERE id=$1 AND school_id=$1 AND kind='school' AND NOT COALESCE((data->'object'->>'inactive')::boolean,false))`, school).Scan(&exists); err != nil {
+	exists, err := t.q.HasActiveSchoolObject(t.ctx, school)
+	if err != nil {
 		return out, safe(err)
 	}
 	if !exists {
 		return out, c.ErrNotFound
 	}
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT revision FROM catalog.directory_revision WHERE singleton`).Scan(&out.SourceRevision); err != nil {
+	out.SourceRevision, err = t.q.GetDirectoryRevision(t.ctx)
+	if err != nil {
 		return out, safe(err)
 	}
 	report, err := t.DirectoryProjection(school)
 	if err == nil {
 		out.Published = &report
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT source_revision FROM catalog.projection_generations WHERE version=$1`, report.Version).Scan(&out.PublishedRevision); err != nil {
+		out.PublishedRevision, err = t.q.GetProjectionGenerationSourceRevision(t.ctx, report.Version)
+		if err != nil {
 			return out, safe(err)
 		}
 	} else if !errors.Is(err, c.ErrNotFound) {
@@ -89,21 +104,21 @@ func (t *transaction) DirectoryProjectionStatus(school string, _ time.Time) (c.D
 	if out.SourceRevision > out.PublishedRevision {
 		out.SourceRevisionLag = out.SourceRevision - out.PublishedRevision
 	}
-	var reason string
-	var failedAt time.Time
-	err = t.tx.QueryRowContext(t.ctx, `SELECT reason,failed_at FROM catalog.projection_failures WHERE school_id=$1`, school).Scan(&reason, &failedAt)
+	failure, err := t.q.GetProjectionFailure(t.ctx, school)
 	if err == nil {
-		out.LatestFailure = &c.ProjectionFailure{Reason: reason, FailedAt: failedAt.UTC()}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+		out.LatestFailure = &c.ProjectionFailure{Reason: failure.Reason, FailedAt: failure.FailedAt.Time.UTC()}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return out, safe(err)
 	}
-	latest, err := read[c.ProjectionRebuildRun](t, `SELECT data FROM catalog.projection_rebuild_runs WHERE school_id=$1 ORDER BY position DESC LIMIT 1`, school)
+	rawLatest, err := t.q.GetLatestProjectionRebuildRun(t.ctx, school)
+	latest, err := decodeOne[c.ProjectionRebuildRun](rawLatest, err)
 	if err == nil {
 		out.LatestRun = &latest
 	} else if !errors.Is(err, c.ErrNotFound) {
 		return out, err
 	}
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.projection_generations WHERE school_id=$1 AND build_step IS NOT NULL) OR EXISTS(SELECT 1 FROM catalog.projection_pending WHERE school_id=$1) OR EXISTS(SELECT 1 FROM catalog.projection_rebuild_runs WHERE school_id=$1 AND status IN ('queued','running'))`, school).Scan(&out.PendingRebuild); err != nil {
+	out.PendingRebuild, err = t.q.HasPendingProjectionRebuild(t.ctx, school)
+	if err != nil {
 		return out, safe(err)
 	}
 	return out, nil
@@ -117,45 +132,59 @@ func (t *transaction) QueueDirectoryRebuild(run c.ProjectionRebuildRun, policyDi
 	if err != nil {
 		return c.ProjectionRebuildRun{}, err
 	}
-	var existingDigest string
-	prior, err := read[c.ProjectionRebuildRun](t, `SELECT data FROM catalog.projection_rebuild_runs WHERE id=$1`, run.ID)
+	existingRow, err := t.q.GetProjectionRebuildRunByID(t.ctx, run.ID)
 	if err == nil {
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT policy_digest FROM catalog.projection_rebuild_runs WHERE id=$1`, run.ID).Scan(&existingDigest); err != nil {
-			return c.ProjectionRebuildRun{}, safe(err)
+		prior, decErr := decodeOne[c.ProjectionRebuildRun](existingRow.Data, nil)
+		if decErr != nil {
+			return c.ProjectionRebuildRun{}, decErr
 		}
-		if existingDigest != policyDigest {
+		if existingRow.PolicyDigest != policyDigest {
 			return c.ProjectionRebuildRun{}, c.ErrConflict
 		}
 		return prior, nil
 	}
-	if !errors.Is(err, c.ErrNotFound) {
-		return c.ProjectionRebuildRun{}, err
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return c.ProjectionRebuildRun{}, safe(err)
 	}
-	var exists bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.objects WHERE id=$1 AND school_id=$1 AND kind='school' AND NOT COALESCE((data->'object'->>'inactive')::boolean,false))`, run.SchoolID).Scan(&exists); err != nil {
+	exists, err := t.q.HasActiveSchoolObject(t.ctx, run.SchoolID)
+	if err != nil {
 		return c.ProjectionRebuildRun{}, safe(err)
 	}
 	if !exists {
 		return c.ProjectionRebuildRun{}, c.ErrNotFound
 	}
-	var fenced bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.projection_imports WHERE school_id=$1 AND state<>'complete')`, run.SchoolID).Scan(&fenced); err != nil {
+	fenced, err := t.q.HasProjectionImportFenced(t.ctx, run.SchoolID)
+	if err != nil {
 		return c.ProjectionRebuildRun{}, safe(err)
 	}
 	if active != nil || fenced {
 		return c.ProjectionRebuildRun{}, c.ErrConflict
 	}
-	var full bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.projection_rebuild_runs OFFSET 9999)`).Scan(&full); err != nil {
+	full, err := t.q.IsProjectionRebuildQueueFull(t.ctx)
+	if err != nil {
 		return c.ProjectionRebuildRun{}, safe(err)
 	}
 	if full {
 		return c.ProjectionRebuildRun{}, c.ErrUnavailable
 	}
-	if err := t.save(`INSERT INTO catalog.projection_rebuild_runs(id,school_id,status,requested_at,policy_digest,data) VALUES($1,$2,$3,$4,$5,$6)`, run, run.ID, run.SchoolID, run.Status, run.RequestedAt, policyDigest); err != nil {
+	encoded, err := encodeJSON(run)
+	if err != nil {
 		return c.ProjectionRebuildRun{}, err
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `SELECT pg_notify($1,$2)`, c.ProjectionChannel, run.SchoolID); err != nil {
+	if err := t.q.InsertProjectionRebuildRun(t.ctx, db.InsertProjectionRebuildRunParams{
+		ID:           run.ID,
+		SchoolID:     run.SchoolID,
+		Status:       run.Status,
+		RequestedAt:  ts(run.RequestedAt),
+		PolicyDigest: policyDigest,
+		Data:         encoded,
+	}); err != nil {
+		return c.ProjectionRebuildRun{}, safe(err)
+	}
+	if err := t.q.NotifyChannelPayload(t.ctx, db.NotifyChannelPayloadParams{
+		Column1: c.ProjectionChannel,
+		Column2: run.SchoolID,
+	}); err != nil {
 		return c.ProjectionRebuildRun{}, safe(err)
 	}
 	return run, nil
@@ -171,8 +200,16 @@ func (t *transaction) ClaimDirectoryRebuild(school, actor string, now time.Time)
 	}
 	active.Status = "running"
 	active.StartedAt = &now
-	if err := t.save(`UPDATE catalog.projection_rebuild_runs SET status=$2,data=$3 WHERE id=$1`, *active, active.ID, active.Status); err != nil {
+	encoded, err := encodeJSON(*active)
+	if err != nil {
 		return nil, err
+	}
+	if err := t.q.UpdateProjectionRebuildRun(t.ctx, db.UpdateProjectionRebuildRunParams{
+		ID:     active.ID,
+		Status: active.Status,
+		Data:   encoded,
+	}); err != nil {
+		return nil, safe(err)
 	}
 	if err := t.recordAudit(c.Event{
 		ID:       "projection-claim:" + active.ID,
@@ -189,14 +226,16 @@ func (t *transaction) ClaimDirectoryRebuild(school, actor string, now time.Time)
 }
 
 func (t *transaction) FinishDirectoryRebuild(id string, version *int64, failureReason, actor string, now time.Time) (c.ProjectionRebuildRun, error) {
-	run, err := read[c.ProjectionRebuildRun](t, `SELECT data FROM catalog.projection_rebuild_runs WHERE id=$1`, id)
+	row, err := t.q.GetProjectionRebuildRunByID(t.ctx, id)
+	run, err := decodeOne[c.ProjectionRebuildRun](row.Data, err)
 	if err != nil {
 		return c.ProjectionRebuildRun{}, err
 	}
 	if err := t.Lock("projection-rebuild:" + run.SchoolID); err != nil {
 		return c.ProjectionRebuildRun{}, err
 	}
-	run, err = read[c.ProjectionRebuildRun](t, `SELECT data FROM catalog.projection_rebuild_runs WHERE id=$1`, id)
+	row, err = t.q.GetProjectionRebuildRunByID(t.ctx, id)
+	run, err = decodeOne[c.ProjectionRebuildRun](row.Data, err)
 	if err != nil {
 		return c.ProjectionRebuildRun{}, err
 	}
@@ -224,8 +263,16 @@ func (t *transaction) FinishDirectoryRebuild(id string, version *int64, failureR
 			run.Status = "timed_out"
 		}
 	}
-	if err := t.save(`UPDATE catalog.projection_rebuild_runs SET status=$2,data=$3 WHERE id=$1`, run, run.ID, run.Status); err != nil {
+	encoded, err := encodeJSON(run)
+	if err != nil {
 		return c.ProjectionRebuildRun{}, err
+	}
+	if err := t.q.UpdateProjectionRebuildRun(t.ctx, db.UpdateProjectionRebuildRunParams{
+		ID:     run.ID,
+		Status: run.Status,
+		Data:   encoded,
+	}); err != nil {
+		return c.ProjectionRebuildRun{}, safe(err)
 	}
 	if err := t.recordAudit(c.Event{
 		ID:       "projection-finish:" + run.ID,
@@ -242,35 +289,37 @@ func (t *transaction) FinishDirectoryRebuild(id string, version *int64, failureR
 }
 
 func (t *transaction) PendingProjectionUpdatedAt(school string) (*time.Time, error) {
-	var updated time.Time
-	err := t.tx.QueryRowContext(t.ctx, `SELECT updated_at FROM catalog.projection_pending WHERE school_id=$1`, school).Scan(&updated)
-	if errors.Is(err, sql.ErrNoRows) {
+	updated, err := t.q.GetPendingProjectionUpdatedAt(t.ctx, school)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, safe(err)
 	}
-	u := updated.UTC()
+	u := updated.Time.UTC()
 	return &u, nil
 }
 
 func (t *transaction) ClearPendingProjection(school string, upTo time.Time) error {
-	_, err := t.tx.ExecContext(t.ctx, `DELETE FROM catalog.projection_pending WHERE school_id=$1 AND updated_at<=$2`, school, upTo)
-	return safe(err)
+	return safe(t.q.ClearPendingProjection(t.ctx, db.ClearPendingProjectionParams{
+		SchoolID:  school,
+		UpdatedAt: ts(upTo),
+	}))
 }
 
 func (t *transaction) markProjectionPending(school string) error {
-	var published bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.projection_heads WHERE school_id=$1)`, school).Scan(&published); err != nil {
+	published, err := t.q.HasProjectionHead(t.ctx, school)
+	if err != nil {
 		return safe(err)
 	}
 	if !published {
 		return nil
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.projection_pending(school_id,requested_at,updated_at) VALUES($1,clock_timestamp(),clock_timestamp())
- ON CONFLICT(school_id) DO UPDATE SET updated_at=GREATEST(excluded.updated_at,projection_pending.updated_at + interval '1 microsecond')`, school); err != nil {
+	if err := t.q.UpsertProjectionPending(t.ctx, school); err != nil {
 		return safe(err)
 	}
-	_, err := t.tx.ExecContext(t.ctx, `SELECT pg_notify($1,$2)`, c.ProjectionChannel, school)
-	return safe(err)
+	return safe(t.q.NotifyChannelPayload(t.ctx, db.NotifyChannelPayloadParams{
+		Column1: c.ProjectionChannel,
+		Column2: school,
+	}))
 }
