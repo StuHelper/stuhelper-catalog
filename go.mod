@@ -4,7 +4,8 @@ go 1.27.4
 
 require (
 	github.com/Masterminds/squirrel v1.5.4
-	github.com/StuHelper/stuhelper-platform v0.1.1-0.20261210145537-cffb1a1a5ecc
+	github.com/StuHelper/stuhelper-platform v0.1.1-0.20261210193619-cd015a072069
+	github.com/exaring/otelpgx v0.14.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/oapi-codegen/runtime v1.9.1
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
@@ -17,7 +18,6 @@ require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clbanning/mxj v1.8.4 // indirect
-	github.com/exaring/otelpgx v0.14.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
