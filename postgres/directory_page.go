@@ -9,12 +9,12 @@ import (
 // retains unrelated joins/subplans and can trigger expensive JIT compilation.
 // Values remain bind parameters; column names below are module-owned constants.
 func directoryPageQuery(f catalog.Filter, prefixLimit int, requireTeacherDirectory bool) (string, []any, error) {
-	kind := "teacher"
+	kindCond := "o.kind = 'teacher'"
 	if f.Kind == "course" {
-		kind = "course"
+		kindCond = "o.kind = 'course'"
 	}
 	baseWhere := sq.And{
-		sq.Eq{"o.kind": kind},
+		sq.Expr(kindCond),
 		notRedirectedExpr("o"),
 	}
 	if f.Kind == "teacher" && requireTeacherDirectory {

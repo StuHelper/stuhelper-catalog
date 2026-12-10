@@ -30,7 +30,7 @@ func markedTeacherExpr(alias string) sq.Sqlizer {
 			From("catalog.teacher_directory td").
 			Where("td.teacher_id = " + alias + ".id").
 			Where("td.school_id = " + alias + ".school_id").
-			Where("td.teaching OR " + homepageTeacherEvidenceCond("td", alias)),
+			Where("(td.teaching OR " + homepageTeacherEvidenceCond("td", alias) + ")"),
 	)
 }
 

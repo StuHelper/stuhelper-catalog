@@ -8,13 +8,14 @@ import (
 )
 
 func directorySelectionQuery(q c.DirectoryQuery) (string, []any, error) {
-	kind := "course"
+	kindCond := "o.kind = 'course'"
 	if q.Kind == "teacher" {
-		kind = "teacher"
+		kindCond = "o.kind = 'teacher'"
 	}
 	baseBuilder := sq.Select("o.id", "o.name", "o.department_id", "o.category_id", "o.nature_id").
 		From("catalog.objects o").
-		Where(sq.Eq{"o.school_id": q.SchoolID, "o.kind": kind}).
+		Where(sq.Eq{"o.school_id": q.SchoolID}).
+		Where(kindCond).
 		Where("NOT COALESCE((o.data->'object'->>'inactive')::boolean, false)").
 		Where(notRedirectedExpr("o"))
 	if q.Kind == "teacher" {
@@ -231,15 +232,17 @@ func directorySelectionQuery(q c.DirectoryQuery) (string, []any, error) {
 		categoryMembersExpr = "COALESCE((" + cmSQL + "), '{}'::jsonb)"
 	}
 
-	catFacetsSQL, catFacetsArgs, err := sq.Select(`jsonb_agg(jsonb_build_object('id', ca.id, 'name', ca.name, 'count', COALESCE(cc.n, 0), 'review_count', 0) ORDER BY ca.name COLLATE "C", ca.id)`).
+	catFacetsBuilder := sq.Select(`jsonb_agg(jsonb_build_object('id', ca.id, 'name', ca.name, 'count', COALESCE(cc.n, 0), 'review_count', 0) ORDER BY ca.name COLLATE "C", ca.id)`).
 		From("catalog.objects ca").
 		LeftJoin("category_counts cc ON cc.category_id = ca.id").
 		Where("ca.kind = 'category'").
 		Where(sq.Eq{"ca.school_id": q.SchoolID}).
-		Where(sq.Expr("?::text = 'course'", kind)).
 		Where("NOT COALESCE((ca.data->'object'->>'inactive')::boolean, false)").
-		Where(notRedirectedExpr("ca")).
-		ToSql()
+		Where(notRedirectedExpr("ca"))
+	if q.Kind == "teacher" {
+		catFacetsBuilder = catFacetsBuilder.Where("FALSE")
+	}
+	catFacetsSQL, catFacetsArgs, err := catFacetsBuilder.ToSql()
 	if err != nil {
 		return "", nil, err
 	}
