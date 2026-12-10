@@ -729,10 +729,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 	}); !errors.Is(err, interrupted) {
 		t.Fatal(err)
 	}
-	pending, err := repo.PendingOutbox(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pending := listPendingCatalogOutbox(t, repo)
 	for _, ev := range pending {
 		if ev.Type == "catalog.discovery.v1" {
 			t.Fatalf("interrupted directory import leaked discovery event: %+v", ev)
@@ -769,10 +766,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 	if _, err := s.Correct(ctx, p, "course", "rename-proj", c.Correction{Revision: cur.Revision, Name: &newTitle}); err != nil {
 		t.Fatal(err)
 	}
-	pending, err = repo.PendingOutbox(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pending = listPendingCatalogOutbox(t, repo)
 	courseDiscoveryEvents := 0
 	for _, ev := range pending {
 		if ev.Type == "catalog.discovery.v1" && ev.Subject == "course" {

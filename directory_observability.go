@@ -65,10 +65,10 @@ type SchoolProjectionMetrics struct {
 }
 
 type OperationalMetrics struct {
-	Views         ViewMetrics               `json:"views"`
-	Cache         DirectoryCacheMetrics     `json:"cache"`
-	PendingOutbox int64                     `json:"pending_outbox"`
-	Projections   []SchoolProjectionMetrics `json:"projections"`
+	Views               ViewMetrics               `json:"views"`
+	Cache               DirectoryCacheMetrics     `json:"cache"`
+	PendingOutboxEvents int64                     `json:"pending_outbox"`
+	Projections         []SchoolProjectionMetrics `json:"projections"`
 }
 
 func (s *Service) DirectoryCacheMetrics() DirectoryCacheMetrics {

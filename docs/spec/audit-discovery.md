@@ -1,7 +1,7 @@
 ---
 type: spec
 status: Accepted
-updated: 2026-12-05
+updated: 2026-12-10
 ---
 
 # 审计查询与搜索来源
@@ -50,19 +50,15 @@ Service.DiscoveryCurrent 接收已认证 Principal 和 1 至 100 个 ID，按当
 
 backend 将 ReadAudit 适配到 admin.AuditProvider，将 DiscoveryCurrent 和 DiscoverySnapshot 适配到 search.Sources。snapshot 的 Next 原样传回，文档字段直接映射。当前查询必须传递可信请求人，不能只信搜索索引的 visible。
 
-catalog.OutboxChannel 为 catalog_outbox。postgres.Repository 实现 OutboxReader，提供 PendingOutbox(ctx, limit, excludeSubjects) 和 ConfirmOutbox(ctx, id)。
+`catalog.OutboxChannel` 为统一通道 `stuhelper_outbox`。`postgres.Repository` 通过 `OutboxQueue()` 暴露平台 `outbox.Queue`，宿主以 `RelayBatch` 短租约批处理消费并确认事件。
 
-所有目录业务事件、catalog.discovery.v1 和作息变更共用 Envelope、同事务写入与通知路径。
+所有目录业务事件、catalog.discovery.v1 和作息变更共用 Envelope、同事务写入与平台统一通知路径。
 
-PendingOutbox 的 limit 为 1 至 100，excludeSubjects 最多 1000 项，超限返回 invalid_input。nil 或空列表不排除主题。排除在数据库 LIMIT 之前执行，退避或人工处理中的主题不会占用返回批次；不存在或重复主题不影响结果。
+`outbox.Queue.RelayBatch` 使用 `FOR UPDATE SKIP LOCKED` 按 `aggregate_id` 串行认领待投递事件；失败事件按指数退避推迟 `next_attempt_at`，不会阻塞其他聚合投递，超过 24 小时转 `dead_letter` 等待人工重放。
 
-查询仅读取 sent_at IS NULL 的部分索引，按 source、subject、数值 revision、ID 升序排列，字符串按字节比较。同主题的剩余事件保持原有顺序。读取不锁定或确认事件，排除主题保留待发送状态，空队列返回空列表。
+消费成功后事务标记 `delivered` 与 `sent_at`；消费成功但确认失败时允许重投，消费者须按事件 ID 实现 inbox 去重。
 
-ConfirmOutbox 在消费者持久提交后调用，设置首次 sent_at。重复或并发确认保留该时间，不存在的 ID 返回 not_found。待投递事件的 `sent_at` 为空。
-
-relay 按 (source, subject) 串行消费，前一事件失败时不能越过它投递同组后续事件。多个 relay 的协调由 backend 承担。消费成功但确认失败时允许重投，消费者须按事件 ID 实现 inbox 去重。
-
-relay 收到 LISTEN 通知立即调用 PendingOutbox，传入处于退避或人工处理的主题。启动及重连时补读，每 60 秒兜底读取。失败退避和 24 小时待处理队列由 backend 装配。协议见[模块通信与一致性](https://github.com/StuHelper/stuhelper/blob/develop/docs/spec/module-protocol.md)。
+relay 监听 `stuhelper_outbox`（负载 `catalog`）并结合定时补读驱动 `RelayBatch`。协议见[模块通信与一致性](https://github.com/StuHelper/stuhelper/blob/develop/docs/spec/module-protocol.md)。
 
 | 场景 | 验收结果 |
 | --- | --- |

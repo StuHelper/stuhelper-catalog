@@ -106,15 +106,14 @@ func TestBoundedPruningAndInputValidation(t *testing.T) {
 		}
 		repo := s.Repo.(*postgres.Repository)
 
-		// 1. Outbox: confirm 2 events, leave rest unsent; PruneSentOutbox with limit=1 deletes 1 confirmed row and preserves unsent rows.
-		pending, err := repo.PendingOutbox(ctx, 100, nil)
-		if err != nil || len(pending) < 3 {
-			t.Fatalf("expected >=3 pending outbox events, got %d err=%v", len(pending), err)
+		// 1. Outbox: relay 2 events, leave rest unsent; PruneSentOutbox with limit=1 deletes 1 delivered row and preserves unsent rows.
+		pending := listPendingCatalogOutbox(t, repo)
+		if len(pending) < 3 {
+			t.Fatalf("expected >=3 pending outbox events, got %d", len(pending))
 		}
-		for _, ev := range pending[:2] {
-			if err := repo.ConfirmOutbox(ctx, ev.ID); err != nil {
-				t.Fatal(err)
-			}
+		relayed := relayCatalogOutbox(t, repo, 2)
+		if len(relayed) != 2 {
+			t.Fatalf("expected 2 relayed outbox events, got %d", len(relayed))
 		}
 		if _, err := repo.PruneSentOutbox(ctx, time.Time{}, 10); !errors.Is(err, c.ErrInput) {
 			t.Fatalf("expected ErrInput on zero cutoff, got %v", err)
@@ -126,14 +125,14 @@ func TestBoundedPruningAndInputValidation(t *testing.T) {
 		if err != nil || deletedOutbox != 1 {
 			t.Fatalf("PruneSentOutbox limit=1 deleted %d err=%v, want 1", deletedOutbox, err)
 		}
-		stillPending, err := repo.PendingOutbox(ctx, 100, nil)
-		if err != nil || len(stillPending) != len(pending)-2 {
-			t.Fatalf("PruneSentOutbox touched unsent rows: got %d want %d err=%v", len(stillPending), len(pending)-2, err)
+		stillPending := listPendingCatalogOutbox(t, repo)
+		if len(stillPending) != len(pending)-2 {
+			t.Fatalf("PruneSentOutbox touched unsent rows: got %d want %d", len(stillPending), len(pending)-2)
 		}
-
-		for i, want := range pending[2:] {
-			if stillPending[i].ID != want.ID {
-				t.Fatalf("unsent event changed: got %s, want %s", stillPending[i].ID, want.ID)
+		relayedIDs := map[string]bool{relayed[0].ID: true, relayed[1].ID: true}
+		for _, ev := range stillPending {
+			if relayedIDs[ev.ID] {
+				t.Fatalf("relayed event %q still pending", ev.ID)
 			}
 		}
 

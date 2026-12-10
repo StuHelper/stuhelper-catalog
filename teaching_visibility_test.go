@@ -170,10 +170,7 @@ func assertTeachingDiscoveryAbsent(t *testing.T, service *c.Service) {
 		}
 		cursor = page.Next
 	}
-	events, err := reader.PendingOutbox(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	events := listPendingCatalogOutbox(t, reader)
 	for _, event := range events {
 		if event.Type == "catalog.discovery.v1" && (event.Data.Target == nil || !slices.Contains([]string{"school", "course", "teacher"}, event.Data.Target.Kind)) {
 			t.Fatal("teaching details emitted as search event", event.ID)

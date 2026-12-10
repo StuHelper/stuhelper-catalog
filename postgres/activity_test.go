@@ -13,6 +13,7 @@ import (
 
 	m "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/StuHelper/stuhelper-platform/outbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -124,9 +125,9 @@ func TestActivitySnapshotSchemaRollbackAndBoundedCleanup(t *testing.T) {
 	if !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatal("rollback notified", e)
 	}
-	pending, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(pending) != 0 {
-		t.Fatal(pending, e)
+	var pendingCount int
+	if e = repo.Pool.QueryRow(ctx, `SELECT count(*) FROM catalog.outbox_events WHERE status='pending'`).Scan(&pendingCount); e != nil || pendingCount != 0 {
+		t.Fatal(pendingCount, e)
 	}
 	if e = apply("a", 1, nil); e != nil {
 		t.Fatal(e)
@@ -140,7 +141,7 @@ func TestActivitySnapshotSchemaRollbackAndBoundedCleanup(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if n.Channel != m.OutboxChannel || n.Payload != "" {
+	if n.Channel != m.OutboxChannel || n.Payload != "catalog" {
 		t.Error(n)
 	}
 	late, e := repo.Pool.BeginTx(ctx, pgx.TxOptions{})
@@ -217,9 +218,26 @@ func TestActivitySnapshotSchemaRollbackAndBoundedCleanup(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	pending, e = repo.PendingOutbox(ctx, 100, nil)
-	if e != nil {
-		t.Fatal(e)
+	q := repo.OutboxQueue()
+	if q == nil {
+		t.Fatal("nil outbox queue")
+	}
+	var pending []m.Envelope
+	for {
+		n, err := q.RelayBatch(ctx, repo.Pool, 100, func(_ context.Context, ev outbox.Event) error {
+			var env m.Envelope
+			if err := json.Unmarshal(ev.Payload, &env); err != nil {
+				return err
+			}
+			pending = append(pending, env)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
 	}
 	for _, event := range pending {
 		raw, e := json.Marshal(event)
@@ -245,18 +263,6 @@ func TestActivitySnapshotSchemaRollbackAndBoundedCleanup(t *testing.T) {
 		}
 		if strings.Contains(string(raw), "owner") || strings.Contains(string(raw), "actor") {
 			t.Fatal("identity leaked", string(raw))
-		}
-	}
-	excluded, e := repo.PendingOutbox(ctx, 100, []string{m.ActivityID("course", "a", day)})
-	if e != nil || len(excluded) != len(pending)-1 {
-		t.Fatal(excluded, e)
-	}
-	for _, event := range pending {
-		if e = repo.ConfirmOutbox(ctx, event.ID); e != nil {
-			t.Fatal(e)
-		}
-		if e = repo.ConfirmOutbox(ctx, event.ID); e != nil {
-			t.Fatal(e)
 		}
 	}
 	if e = apply("a", 1, nil); e != nil {

@@ -3,8 +3,6 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -147,80 +145,6 @@ func maintenanceWriteRoute(r *http.Request) bool {
 		return false
 	}
 }
-func directoryPageRevision(page catalog.DirectoryPage) string {
-	var b strings.Builder
-	b.WriteString(strconv.FormatInt(page.Total, 10))
-	b.WriteByte('|')
-	b.WriteString(strconv.FormatInt(page.FacetTotal, 10))
-	b.WriteByte('|')
-	b.WriteString(page.Next)
-	b.WriteByte('|')
-	b.WriteString(strconv.FormatInt(page.GeneratedAt.UnixNano(), 10))
-	for _, item := range page.Items {
-		b.WriteByte(';')
-		b.WriteString(item.Object.ID)
-		b.WriteByte(':')
-		b.WriteString(item.Object.Name)
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(item.ReviewCount, 10))
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatFloat(item.Heat, 'f', 4, 64))
-		b.WriteByte(':')
-		b.WriteString(item.Recommendation)
-		b.WriteByte(':')
-		b.WriteString(item.AvatarURL)
-	}
-	for _, f := range page.DepartmentFacets {
-		b.WriteByte('d')
-		b.WriteString(f.ID)
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(f.Count, 10))
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(f.ReviewCount, 10))
-	}
-	for _, f := range page.CategoryFacets {
-		b.WriteByte('c')
-		b.WriteString(f.ID)
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(f.Count, 10))
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(f.ReviewCount, 10))
-	}
-	for _, f := range page.NatureFacets {
-		b.WriteByte('n')
-		b.WriteString(f.ID)
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(f.Count, 10))
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(f.ReviewCount, 10))
-	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return "dir:" + hex.EncodeToString(sum[:16])
-}
-
-func respondConditional(w http.ResponseWriter, r *http.Request, scopeVary string, v any, e error) {
-	if e != nil {
-		respond(w, nil, e)
-		return
-	}
-	if page, ok := v.(catalog.DirectoryPage); ok {
-		transport.RespondConditionalJSON(w, r, transport.ConditionalOptions{
-			ScopeVary:    scopeVary,
-			ETagRevision: directoryPageRevision(page),
-			Public:       false,
-			ComputeBody:  func() (any, error) { return page, nil },
-		})
-		return
-	}
-	payload, err := transport.EncodeJSONPayload("pending", v)
-	if err != nil {
-		respond(w, nil, catalog.ErrUnavailable)
-		return
-	}
-	sum := sha256.Sum256(payload.RawJSON)
-	payload.ETagRevision = hex.EncodeToString(sum[:16])
-	transport.RespondConditionalBytes(w, r, scopeVary, false, payload)
-}
 
 func respond(w http.ResponseWriter, v any, e error) {
 	w.Header().Set("Content-Type", "application/json")
@@ -342,8 +266,12 @@ func (h Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var school string
-	v, e := h.Service.ReadList(catalog.WithResolvedSchool(r.Context(), &school), p, filter)
-	respondConditional(w, r, "catalog/objects:"+p.Subject+":"+school+":"+r.URL.RawQuery, v, e)
+	payload, e := h.Service.ReadListEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, filter)
+	if e != nil {
+		respond(w, nil, e)
+		return
+	}
+	transport.RespondConditionalBytes(w, r, "catalog/objects:"+p.Subject+":"+school+":"+r.URL.RawQuery, false, payload)
 }
 func (h Handler) importData(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.principal(w, r)

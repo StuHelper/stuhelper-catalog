@@ -89,11 +89,15 @@ func (r *Repository) OperationalMetrics(ctx context.Context, now time.Time) (c.O
 		Projections: []c.SchoolProjectionMetrics{},
 	}
 	q := db.New(r.Pool)
-	pending, err := q.CountPendingOutbox(ctx)
+	outboxQueue := r.outboxQueue()
+	if outboxQueue == nil {
+		return c.OperationalMetrics{}, c.ErrUnavailable
+	}
+	stats, err := outboxQueue.BacklogStats(ctx, r.Pool)
 	if err != nil {
 		return c.OperationalMetrics{}, safe(err)
 	}
-	out.PendingOutbox = pending
+	out.PendingOutboxEvents = stats.PendingCount
 	rows, err := q.ListOperationalProjectionMetrics(ctx)
 	if err != nil {
 		return c.OperationalMetrics{}, safe(err)

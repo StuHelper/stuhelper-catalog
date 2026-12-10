@@ -9,38 +9,6 @@ import (
 	"github.com/StuHelper/stuhelper-platform/outbox"
 )
 
-var _ c.OutboxReader = (*Repository)(nil)
-
-func (r *Repository) PendingOutbox(ctx context.Context, limit int, excludeSubjects []string) ([]c.Envelope, error) {
-	if limit < 1 || limit > 100 || len(excludeSubjects) > 1000 {
-		return nil, c.ErrInput
-	}
-	var out []c.Envelope
-	err := r.Transaction(ctx, func(tx c.Transaction) error {
-		rows, e := tx.(*transaction).q.ListPendingOutbox(ctx, db.ListPendingOutboxParams{
-			Limit:   int32(limit),
-			Column2: excludeSubjects,
-		})
-		out, e = decodeMany[c.Envelope](rows, e)
-		return e
-	})
-	return out, err
-}
-
-func (r *Repository) ConfirmOutbox(ctx context.Context, id string) error {
-	if id == "" || len(id) > 200 {
-		return c.ErrInput
-	}
-	n, e := db.New(r.Pool).ConfirmOutboxByEnvelopeID(ctx, id)
-	if e != nil {
-		return safe(e)
-	}
-	if n == 0 {
-		return c.ErrNotFound
-	}
-	return nil
-}
-
 func (r *Repository) PruneSentOutbox(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if before.IsZero() || limit < 1 || limit > 1000 {
 		return 0, c.ErrInput
@@ -80,5 +48,5 @@ func (t *transaction) saveEnvelope(v c.Envelope) error {
 	}); err != nil {
 		return safe(err)
 	}
-	return safe(t.q.NotifyChannel(t.ctx, c.OutboxChannel))
+	return nil
 }
