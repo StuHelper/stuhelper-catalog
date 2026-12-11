@@ -104,7 +104,7 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 		return nil, "", errPublicReference
 	}
 	if len(payload) > 0 {
-		payload, err = mapJSON(payload, func(data any) (any, error) {
+		payload, err = mapJSON(payload, func(data any) (any, bool, error) {
 			return c.jsonIssued(request.Context(), scope, data, true)
 		}, func(field, value string) (string, error) {
 			if referenceField(field) {
@@ -125,7 +125,21 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 }
 
 func requestCursor(field, scope string) bool {
-	return field == "cursor" || (field == "after" && scope != "/api/v1/catalog/me/enrollments")
+	if field == "cursor" {
+		return true
+	}
+	if field != "after" {
+		return false
+	}
+	switch scope {
+	case "/api/v1/catalog/me/enrollments",
+		"/api/v1/reviews/me/drafts",
+		"/api/v1/reviews/me/votes",
+		"/api/v1/moderation/tasks":
+		return false
+	default:
+		return true
+	}
 }
 
 func referenceField(field string) bool {
@@ -204,7 +218,7 @@ func isJSON(value string) bool {
 	return err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
 }
 
-func mapJSON(payload []byte, prepare func(any) (any, error), translate func(string, string) (string, error)) ([]byte, error) {
+func mapJSON(payload []byte, prepare func(any) (any, bool, error), translate func(string, string) (string, error)) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()
 	var data any
@@ -214,45 +228,61 @@ func mapJSON(payload []byte, prepare func(any) (any, error), translate func(stri
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, errPublicReference
 	}
-	data, err := prepare(data)
+	data, preparedChanged, err := prepare(data)
 	if err != nil {
 		return nil, err
 	}
-	mapped, err := mapValue("", data, translate)
+	mapped, mappedChanged, err := mapValue("", data, translate)
 	if err != nil {
 		return nil, err
+	}
+	if !preparedChanged && !mappedChanged {
+		return payload, nil
 	}
 	return json.Marshal(mapped)
 }
 
-func mapValue(field string, value any, translate func(string, string) (string, error)) (any, error) {
+func mapValue(field string, value any, translate func(string, string) (string, error)) (any, bool, error) {
 	switch value := value.(type) {
 	case string:
-		return translate(field, value)
+		out, err := translate(field, value)
+		return out, err == nil && out != value, err
 	case []any:
+		changed := false
 		for i, child := range value {
-			mapped, err := mapValue(field, child, translate)
+			mapped, childChanged, err := mapValue(field, child, translate)
 			if err != nil {
-				return nil, err
+				return nil, false, err
+			}
+			if childChanged {
+				changed = true
 			}
 			value[i] = mapped
 		}
+		return value, changed, nil
 	case map[string]any:
+		changed := false
 		mapped := make(map[string]any, len(value))
 		for key, child := range value {
 			newKey, err := translate("ids", key)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			converted, err := mapValue(key, child, translate)
+			if newKey != key {
+				changed = true
+			}
+			converted, childChanged, err := mapValue(key, child, translate)
 			if err != nil {
-				return nil, err
+				return nil, false, err
+			}
+			if childChanged {
+				changed = true
 			}
 			mapped[newKey] = converted
 		}
-		return mapped, nil
+		return mapped, changed, nil
 	}
-	return value, nil
+	return value, false, nil
 }
 
 type publicResponse struct {
@@ -310,7 +340,8 @@ func (w *publicResponse) WriteHeader(status int) {
 			w.ResponseWriter.WriteHeader(http.StatusNotModified)
 			return
 		}
-		if strings.HasPrefix(upstreamETag, `"v1:`) && !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		ct := w.Header().Get("Content-Type")
+		if (ct == "" || isJSON(ct)) && strings.HasPrefix(upstreamETag, `"v1:`) && !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 			public := isPublicCacheControl(w.Header().Get("Cache-Control"))
 			w.Header().Del("Content-Length")
 			w.Header().Del("ETag")
@@ -393,7 +424,7 @@ func (w *publicResponse) finish() {
 	payload := w.body.Bytes()
 	var err error
 	if len(payload) > 0 && !w.failed {
-		payload, err = mapJSON(payload, func(data any) (any, error) {
+		payload, err = mapJSON(payload, func(data any) (any, bool, error) {
 			return w.content.jsonIssued(w.ctx, w.scope, data, false)
 		}, func(field, value string) (string, error) {
 			switch field {

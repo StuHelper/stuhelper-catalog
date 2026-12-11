@@ -262,9 +262,9 @@ func (c *Codec) requestIssued(ctx context.Context, target *url.URL, query url.Va
 	return pathReferences(target, translate)
 }
 
-func (c *Codec) jsonIssued(ctx context.Context, scope string, data any, incoming bool) (any, error) {
+func (c *Codec) jsonIssued(ctx context.Context, scope string, data any, incoming bool) (any, bool, error) {
 	if c.issued == nil {
-		return data, nil
+		return data, false, nil
 	}
 	var references []string
 	collect := func(value string) (string, error) {
@@ -274,9 +274,18 @@ func (c *Codec) jsonIssued(ctx context.Context, scope string, data any, incoming
 	_, _ = walkIssuedJSON(scope, "", "", nil, data, collect, incoming)
 	translate, err := c.issuedTransform(ctx, references, incoming)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return walkIssuedJSON(scope, "", "", nil, data, translate, incoming)
+	changed := false
+	tracked := func(value string) (string, error) {
+		out, err := translate(value)
+		if err == nil && out != value {
+			changed = true
+		}
+		return out, err
+	}
+	mapped, err := walkIssuedJSON(scope, "", "", nil, data, tracked, incoming)
+	return mapped, changed, err
 }
 
 func walkIssuedJSON(scope, field, container string, record map[string]any, value any, transform referenceTransform, incoming bool) (any, error) {
