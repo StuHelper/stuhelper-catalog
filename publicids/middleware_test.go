@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/StuHelper/stuhelper-catalog/publicids"
+	"github.com/StuHelper/stuhelper-platform/transport"
 )
 
 func TestCatalogIdentifiersRemainStableAcrossBusinessRoutes(t *testing.T) {
@@ -137,5 +138,77 @@ func TestCatalogIdentifierBoundaryRejectsRawLookupAndPreservesFileStreaming(t *t
 	handler.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/api/v1/resources/resource-id/download", nil))
 	if called != 1 || out.Code != http.StatusOK || out.Body.String() != known || out.Header().Get("Content-Length") != "44" {
 		t.Fatalf("file response was altered: %d %d %s", called, out.Code, out.Body.String())
+	}
+}
+
+func TestMiddlewareShortCircuitsConditional304AndPreservesProsePrefix(t *testing.T) {
+	codec, err := publicids.New(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	internal := "buaa:course:6dd09ca78fd4affd9b9357dd36d28d40"
+	var loads int
+	readHandler := codec.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := transport.RespondConditionalRevision(w, r, "catalog:list", "rev-7", false, func() (any, error) {
+			loads++
+			return map[string]any{"id": internal}, nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}))
+	first := httptest.NewRecorder()
+	readHandler.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/api/v1/catalog/objects", nil))
+	publicTag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || loads != 1 || publicTag == "" || strings.Contains(first.Body.String(), internal) {
+		t.Fatalf("first read failed: code=%d loads=%d tag=%q body=%s", first.Code, loads, publicTag, first.Body.String())
+	}
+	var firstObj struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &firstObj); err != nil || !strings.HasPrefix(firstObj.ID, "cat-v1:") {
+		t.Fatalf("expected public ID in response, got %s (%v)", first.Body.String(), err)
+	}
+
+	// Matching public ETag must short-circuit 304 without calling loadBody.
+	hitReq := httptest.NewRequest(http.MethodGet, "/api/v1/catalog/objects", nil)
+	hitReq.Header.Set("If-None-Match", publicTag)
+	hit := httptest.NewRecorder()
+	readHandler.ServeHTTP(hit, hitReq)
+	if hit.Code != http.StatusNotModified || loads != 1 || hit.Header().Get("ETag") != publicTag || hit.Body.Len() != 0 {
+		t.Fatalf("304 did not short-circuit: code=%d loads=%d tag=%q body=%q", hit.Code, loads, hit.Header().Get("ETag"), hit.Body.String())
+	}
+
+	// Internal upstream ETag must NOT match across the publicids boundary.
+	internalTag := transport.FormatConditionalETag("catalog:list", "rev-7")
+	rawReq := httptest.NewRequest(http.MethodGet, "/api/v1/catalog/objects", nil)
+	rawReq.Header.Set("If-None-Match", internalTag)
+	rawResp := httptest.NewRecorder()
+	readHandler.ServeHTTP(rawResp, rawReq)
+	if rawResp.Code != http.StatusOK || loads != 2 {
+		t.Fatalf("internal ETag unexpectedly matched: code=%d loads=%d", rawResp.Code, loads)
+	}
+
+	// Free-text fields starting with "cat-v1:" must neither 400 nor silently decode into internal IDs.
+	var received struct {
+		CourseID string `json:"course_id"`
+		Body     string `json:"body"`
+		Title    string `json:"title"`
+	}
+	writeHandler := codec.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Errorf("decode failed: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	payload := `{"course_id":"` + firstObj.ID + `","body":"cat-v1:not-an-id prose","title":"` + firstObj.ID + `"}`
+	writeReq := httptest.NewRequest(http.MethodPost, "/api/v1/reviews", strings.NewReader(payload))
+	writeReq.Header.Set("Content-Type", "application/json")
+	writeResp := httptest.NewRecorder()
+	writeHandler.ServeHTTP(writeResp, writeReq)
+	if writeResp.Code != http.StatusNoContent {
+		t.Fatalf("free-text cat-v1 prefix rejected: code=%d body=%s", writeResp.Code, writeResp.Body.String())
+	}
+	if received.CourseID != internal || received.Body != "cat-v1:not-an-id prose" || received.Title != firstObj.ID {
+		t.Fatalf("unexpected field translation: %+v", received)
 	}
 }

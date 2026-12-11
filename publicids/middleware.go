@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/StuHelper/stuhelper-platform/transport"
 )
@@ -19,35 +20,6 @@ const (
 	maxJSONBody     = 4 << 20
 	maxJSONResponse = 64 << 20
 )
-
-func inspectIfNoneMatch(values []string) (hasWildcard, hasV1 bool) {
-	for _, line := range values {
-		inQuotes := false
-		start := 0
-		checkToken := func(raw string) {
-			token := strings.TrimSpace(raw)
-			if token == "*" {
-				hasWildcard = true
-			}
-			if strings.HasPrefix(token, `"v1:`) || strings.HasPrefix(token, `W/"v1:`) {
-				hasV1 = true
-			}
-		}
-		for i := 0; i < len(line); i++ {
-			switch line[i] {
-			case '"':
-				inQuotes = !inQuotes
-			case ',':
-				if !inQuotes {
-					checkToken(line[start:i])
-					start = i + 1
-				}
-			}
-		}
-		checkToken(line[start:])
-	}
-	return hasWildcard, hasV1
-}
 
 // Middleware applies the translation only at the HTTP boundary. The caller
 // chooses which API groups exchange Catalog references with browser clients.
@@ -67,15 +39,6 @@ func (c *Codec) Middleware(next http.Handler) http.Handler {
 			}
 			return
 		}
-		// Keep client's conditional JSON ETag validators at the public boundary so
-		// internal tags on any If-None-Match header line never match downstream;
-		// wildcard '*' still passes through live auth and has its 304 ETag translated.
-		hasWildcard, hasV1 := inspectIfNoneMatch(origValues)
-		if hasWildcard {
-			r.Header.Set("If-None-Match", "*")
-		} else if hasV1 {
-			r.Header.Del("If-None-Match")
-		}
 		response := &publicResponse{
 			ResponseWriter: w,
 			content:        c,
@@ -83,6 +46,16 @@ func (c *Codec) Middleware(next http.Handler) http.Handler {
 			req:            origReq,
 			ctx:            r.Context(),
 		}
+		// Inject a boundary ETag transformer so downstream RespondConditional*
+		// handlers compare and emit HMAC-bound public ETags directly and
+		// short-circuit 304 with zero DB load, buffering, or JSON encoding.
+		ctx := transport.WithETagTransformer(r.Context(), func(upstreamETag string) string {
+			tag := transport.FormatConditionalETag("publicids:"+scope, c.etagRevision(scope, upstreamETag))
+			response.recordTransformedETag(tag)
+			return tag
+		})
+		r = r.WithContext(ctx)
+		response.ctx = ctx
 		next.ServeHTTP(response, r)
 		response.finish()
 	})
@@ -134,7 +107,7 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 		payload, err = mapJSON(payload, func(data any) (any, error) {
 			return c.jsonIssued(request.Context(), scope, data, true)
 		}, func(field, value string) (string, error) {
-			if referenceField(field) || strings.HasPrefix(value, publicPrefix) {
+			if referenceField(field) {
 				return c.internalID(value)
 			}
 			return value, nil
@@ -284,14 +257,44 @@ func mapValue(field string, value any, translate func(string, string) (string, e
 
 type publicResponse struct {
 	http.ResponseWriter
-	content *Codec
-	scope   string
-	req     *http.Request
-	ctx     context.Context
-	body    bytes.Buffer
-	status  int
-	json    bool
-	failed  bool
+	content         *Codec
+	scope           string
+	req             *http.Request
+	ctx             context.Context
+	body            bytes.Buffer
+	status          int
+	json            bool
+	failed          bool
+	mu              sync.Mutex
+	transformedTags map[string]struct{}
+}
+
+func (w *publicResponse) recordTransformedETag(tag string) {
+	w.mu.Lock()
+	if w.transformedTags == nil {
+		w.transformedTags = make(map[string]struct{}, 2)
+	}
+	w.transformedTags[tag] = struct{}{}
+	w.mu.Unlock()
+}
+
+func (w *publicResponse) isTransformedETag(tag string) bool {
+	if tag == "" {
+		return false
+	}
+	w.mu.Lock()
+	_, ok := w.transformedTags[tag]
+	w.mu.Unlock()
+	return ok
+}
+
+func isPublicCacheControl(header string) bool {
+	for _, directive := range strings.Split(header, ",") {
+		if strings.EqualFold(strings.TrimSpace(directive), "public") {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *publicResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -302,12 +305,18 @@ func (w *publicResponse) WriteHeader(status int) {
 	}
 	w.status = status
 	if status == http.StatusNotModified {
-		if upstreamETag := w.Header().Get("ETag"); strings.HasPrefix(upstreamETag, `"v1:`) && !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		upstreamETag := w.Header().Get("ETag")
+		if w.isTransformedETag(upstreamETag) {
+			w.ResponseWriter.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if strings.HasPrefix(upstreamETag, `"v1:`) && !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			public := isPublicCacheControl(w.Header().Get("Cache-Control"))
 			w.Header().Del("Content-Length")
 			w.Header().Del("ETag")
 			wildReq := w.req.Clone(w.ctx)
 			wildReq.Header.Set("If-None-Match", "*")
-			transport.RespondConditionalBytes(w.ResponseWriter, wildReq, "publicids:"+w.scope, false, transport.EncodedPayload{
+			transport.RespondConditionalBytes(w.ResponseWriter, wildReq, "publicids:"+w.scope, public, transport.EncodedPayload{
 				ETagRevision: w.content.etagRevision(w.scope, upstreamETag),
 				RawJSON:      []byte("{}"),
 			})
@@ -410,13 +419,24 @@ func (w *publicResponse) finish() {
 	upstreamETag := w.Header().Get("ETag")
 	cacheable := w.status == http.StatusOK && upstreamETag != "" && !strings.Contains(w.Header().Get("Cache-Control"), "no-store")
 	if cacheable {
+		if w.isTransformedETag(upstreamETag) {
+			if len(payload) > 0 {
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			}
+			w.ResponseWriter.WriteHeader(w.status)
+			if len(payload) > 0 && w.req.Method != http.MethodHead {
+				_, _ = w.ResponseWriter.Write(payload)
+			}
+			return
+		}
+		public := isPublicCacheControl(w.Header().Get("Cache-Control"))
 		w.Header().Del("Content-Length")
 		w.Header().Del("ETag")
 		raw := payload
 		if len(raw) == 0 && w.req.Method == http.MethodHead {
 			raw = []byte("{}")
 		}
-		transport.RespondConditionalBytes(w.ResponseWriter, w.req, "publicids:"+w.scope, false, transport.EncodedPayload{
+		transport.RespondConditionalBytes(w.ResponseWriter, w.req, "publicids:"+w.scope, public, transport.EncodedPayload{
 			ETagRevision: w.content.etagRevision(w.scope, upstreamETag),
 			RawJSON:      raw,
 		})
