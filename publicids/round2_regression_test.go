@@ -72,4 +72,16 @@ func TestMiddlewarePreservesUnchangedJSONRawArrayCursorsAndNonJSON304(t *testing
 			t.Fatalf("status=%d etag=%q want %q", rec.Code, rec.Header().Get("ETag"), rawETag)
 		}
 	})
+
+	t.Run("community linked_target catalog IDs qualify for issued reference translation", func(t *testing.T) {
+		if !catalogReferenceField("/api/v1/community/posts", "id", "linked_target", map[string]any{"kind": "course"}) {
+			t.Fatal("expected community linked_target course id to qualify")
+		}
+		if !catalogReferenceField("/api/v1/community/posts/p-1", "id", "linked_target", map[string]any{"kind": "teacher"}) {
+			t.Fatal("expected community linked_target teacher id to qualify")
+		}
+		if catalogReferenceField("/api/v1/community/posts", "id", "linked_target", map[string]any{"kind": "boya_course"}) {
+			t.Fatal("boya_course linked_target id must not be treated as a catalog ID")
+		}
+	})
 }

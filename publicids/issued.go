@@ -158,6 +158,7 @@ func catalogReferenceField(scope, field, container string, record map[string]any
 	}
 	if section != "catalog" {
 		return container == "target" && catalogKind(kind) && (section == "search" || section == "favorites") ||
+			container == "linked_target" && catalogKind(kind) && section == "community" ||
 			strings.HasSuffix(scope, "/me/references") && catalogKind(kind) ||
 			section == "open-platform" && (strings.HasSuffix(scope, "/catalog") && catalogKind(kind) || container == "meetings" && strings.HasSuffix(scope, "/schedule"))
 	}
