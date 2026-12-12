@@ -3,10 +3,10 @@ package catalog_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"image"
 	"image/color"
 	"image/png"
@@ -68,6 +68,16 @@ func homepageCall(t *testing.T, h http.Handler, method, path, subject, key, body
 	if out.Code != status {
 		t.Fatalf("%s %s returned %d; want %d: %s", method, path, out.Code, status, out.Body.String())
 	}
+	isConditionalCatalogRead := method == http.MethodGet && status == http.StatusOK &&
+		(strings.HasPrefix(path, "/api/v1/catalog/directory") || strings.HasPrefix(path, "/api/v1/catalog/objects?") ||
+			path == homepageAllowlist || path == homepageAdminBase+"/homepage-counts" ||
+			strings.HasPrefix(path, homepageAdminBase+"/review/"))
+	if isConditionalCatalogRead {
+		if out.Header().Get("Cache-Control") != "private, no-cache" || out.Header().Get("ETag") == "" || out.Header().Get("Vary") == "" {
+			t.Fatalf("%s %s expected conditional private cache headers: %v", method, path, out.Header())
+		}
+		return out
+	}
 	if !strings.Contains(out.Header().Get("Cache-Control"), "no-store") {
 		t.Fatalf("%s %s may be cached: %v", method, path, out.Header())
 	}
@@ -83,12 +93,12 @@ func homepageDecode[T any](t *testing.T, out *httptest.ResponseRecorder) T {
 	return decoded
 }
 
-func homepageFixture(t *testing.T) (*c.Service, c.Principal, *sql.DB, c.TeacherSiteSnapshot) {
+func homepageFixture(t *testing.T) (*c.Service, c.Principal, *pgxpool.Pool, c.TeacherSiteSnapshot) {
 	t.Helper()
 	return homepageFixtureWithImages(t, nil)
 }
 
-func homepageFixtureWithImages(t *testing.T, storage c.TeacherImageStorage) (*c.Service, c.Principal, *sql.DB, c.TeacherSiteSnapshot) {
+func homepageFixtureWithImages(t *testing.T, storage c.TeacherImageStorage) (*c.Service, c.Principal, *pgxpool.Pool, c.TeacherSiteSnapshot) {
 	t.Helper()
 	s, p, migration, _ := projectionFixture(t)
 	s.Repo.(*postgres.Repository).TeacherImageStorage = storage
@@ -327,10 +337,10 @@ func checkOverridePortraitStorage(t *testing.T, store c.TeacherImageStorage) {
 	homepageCall(t, h, http.MethodGet, sourcePhotoURL, homepageReader, "", "", http.StatusOK)
 }
 
-func homepageAuditCount(t *testing.T, migration *sql.DB, action, actor string) int {
+func homepageAuditCount(t *testing.T, migration *pgxpool.Pool, action, actor string) int {
 	t.Helper()
 	var count int
-	err := migration.QueryRowContext(context.Background(), `SELECT count(*) FROM catalog.audit
+	err := migration.QueryRow(context.Background(), `SELECT count(*) FROM catalog.audit
  WHERE audit_action=$1 AND audit_actor=$2 AND audit_school='school' AND result='success'`, action, actor).Scan(&count)
 	if err != nil {
 		t.Fatal(err)
@@ -338,9 +348,9 @@ func homepageAuditCount(t *testing.T, migration *sql.DB, action, actor string) i
 	return count
 }
 
-func homepageRejectAudit(t *testing.T, migration *sql.DB, action string) {
+func homepageRejectAudit(t *testing.T, migration *pgxpool.Pool, action string) {
 	t.Helper()
-	_, err := migration.Exec(`CREATE FUNCTION catalog.reject_homepage_test_audit()
+	_, err := migration.Exec(context.Background(), `CREATE FUNCTION catalog.reject_homepage_test_audit()
  RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
    IF NEW.audit_action=TG_ARGV[0] THEN RAISE EXCEPTION 'synthetic homepage audit failure'; END IF;
@@ -353,16 +363,16 @@ func homepageRejectAudit(t *testing.T, migration *sql.DB, action string) {
 	if strings.ContainsRune(action, '\'') {
 		t.Fatal("invalid test audit action")
 	}
-	_, err = migration.Exec(`CREATE TRIGGER reject_homepage_test_audit BEFORE INSERT ON catalog.audit
- FOR EACH ROW EXECUTE FUNCTION catalog.reject_homepage_test_audit('` + action + `')`)
+	_, err = migration.Exec(context.Background(), `CREATE TRIGGER reject_homepage_test_audit BEFORE INSERT ON catalog.audit
+ FOR EACH ROW EXECUTE FUNCTION catalog.reject_homepage_test_audit('`+action+`')`)
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func homepageAllowAudit(t *testing.T, migration *sql.DB) {
+func homepageAllowAudit(t *testing.T, migration *pgxpool.Pool) {
 	t.Helper()
-	if _, err := migration.Exec(`DROP TRIGGER reject_homepage_test_audit ON catalog.audit`); err != nil {
+	if _, err := migration.Exec(context.Background(), `DROP TRIGGER reject_homepage_test_audit ON catalog.audit`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -415,7 +425,7 @@ func TestTeacherHomepageControlsPostgresAuditAndReplay(t *testing.T) {
 	}
 	var reason string
 	var data []byte
-	if err := migration.QueryRow(`SELECT reason,data FROM catalog.audit
+	if err := migration.QueryRow(context.Background(), `SELECT reason,data FROM catalog.audit
  WHERE audit_action=$1 AND audit_actor=$2 AND result='success'`, action, homepageAdmin).Scan(&reason, &data); err != nil {
 		t.Fatal(err)
 	}

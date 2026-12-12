@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	c "github.com/StuHelper/stuhelper-catalog"
 	"time"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 func (t *transaction) BeginTeacherRefreshSnapshot() error {
-	_, err := t.tx.ExecContext(t.ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`)
-	return safe(err)
+	return safe(t.q.SetTxRepeatableRead(t.ctx))
 }
 
 // Maintenance fields live in the task receipt. Existing Admin clients
@@ -35,53 +37,72 @@ func (v storedTeacherRefresh) run() c.TeacherRefreshRun {
 }
 
 func (t *transaction) TeacherRefresh(id string) (c.TeacherRefreshRun, error) {
-	v, err := read[storedTeacherRefresh](t, `SELECT data FROM catalog.teacher_refresh_runs WHERE id=$1
- UNION ALL SELECT data FROM catalog.replays WHERE key='teacher-refresh-result:' || $1`, id)
+	raw, err := t.q.GetTeacherRefreshByID(t.ctx, id)
+	v, err := decodeOne[storedTeacherRefresh](raw, err)
 	return v.run(), err
 }
+
 func (t *transaction) TeacherRefreshLatest(school string) (*c.TeacherRefreshRun, error) {
-	v, e := read[storedTeacherRefresh](t, `SELECT data FROM catalog.teacher_refresh_runs WHERE school_id=$1 ORDER BY position DESC LIMIT 1`, school)
+	raw, err := t.q.GetLatestTeacherRefresh(t.ctx, school)
+	v, e := decodeOne[storedTeacherRefresh](raw, err)
 	if errors.Is(e, c.ErrNotFound) {
 		return nil, nil
 	}
 	run := v.run()
 	return &run, e
 }
+
 func (t *transaction) LastTeacherRefreshBodyImageQuota(school string) (*c.TeacherRefreshRun, error) {
-	v, err := read[storedTeacherRefresh](t, `SELECT data FROM catalog.teacher_refresh_runs
- WHERE school_id=$1 AND status='succeeded' AND data ? 'body_image_quota_exceeded' ORDER BY position DESC LIMIT 1`, school)
+	raw, err := t.q.GetLastTeacherRefreshBodyImageQuota(t.ctx, school)
+	v, err := decodeOne[storedTeacherRefresh](raw, err)
 	if errors.Is(err, c.ErrNotFound) {
 		return nil, nil
 	}
 	run := v.run()
 	return &run, err
 }
+
 func (t *transaction) ActiveTeacherRefresh() (*c.TeacherRefreshRun, error) {
-	v, e := read[storedTeacherRefresh](t, `SELECT data FROM catalog.teacher_refresh_runs WHERE status IN ('queued','running') LIMIT 1`)
+	raw, err := t.q.GetActiveTeacherRefresh(t.ctx)
+	v, e := decodeOne[storedTeacherRefresh](raw, err)
 	if errors.Is(e, c.ErrNotFound) {
 		return nil, nil
 	}
 	run := v.run()
 	return &run, e
 }
+
 func (t *transaction) SaveTeacherRefresh(v c.TeacherRefreshRun) error {
 	// Refuse unbounded task history growth. Existing results and audit records are
 	// retained; capacity maintenance is explicit rather than deleting history.
-	var full bool
-	if e := t.tx.QueryRowContext(t.ctx, `SELECT NOT EXISTS(SELECT 1 FROM catalog.teacher_refresh_runs WHERE id=$1) AND EXISTS(SELECT 1 FROM catalog.teacher_refresh_runs OFFSET 9999)`, v.ID).Scan(&full); e != nil {
+	full, e := t.q.IsTeacherRefreshQueueFull(t.ctx, v.ID)
+	if e != nil {
 		return safe(e)
 	}
 	if full {
 		return c.ErrUnavailable
 	}
-	stored := storedTeacherRefresh{TeacherRefreshRun: v, FailureDiagnostic: v.FailureDiagnostic, ScheduleRevision: v.ScheduleRevision}
+	stored := storedTeacherRefresh{
+		TeacherRefreshRun: v,
+		FailureDiagnostic: v.FailureDiagnostic,
+		ScheduleRevision:  v.ScheduleRevision,
+	}
 	if v.BodyImageQuotaKnown || v.BodyImageQuotaExceeded {
 		stored.BodyImageQuotaExceeded = &v.BodyImageQuotaExceeded
 	}
-	return t.save(`INSERT INTO catalog.teacher_refresh_runs(id,school_id,status,requested_at,data) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data`,
-		stored, v.ID, v.SchoolID, v.Status, v.RequestedAt)
+	encoded, err := encodeJSON(stored)
+	if err != nil {
+		return err
+	}
+	return safe(t.q.UpsertTeacherRefreshRun(t.ctx, db.UpsertTeacherRefreshRunParams{
+		ID:          v.ID,
+		SchoolID:    v.SchoolID,
+		Status:      v.Status,
+		RequestedAt: ts(v.RequestedAt),
+		Data:        encoded,
+	}))
 }
+
 func (t *transaction) TeacherMarkCounts(school string) (c.TeacherDirectoryResult, error) {
 	return t.directoryCounts(school)
 }
@@ -91,41 +112,52 @@ func (t *transaction) ReplaceTeacherUnmatched(v c.TeacherUnmatchedSnapshot) erro
 	if e != nil {
 		return c.ErrInput
 	}
-	var revision int64
-	var same bool
-	e = t.tx.QueryRowContext(t.ctx, `SELECT revision,digest=md5($2::jsonb::text) FROM catalog.teacher_unmatched_snapshots WHERE school_id=$1`, v.SchoolID, string(data)).Scan(&revision, &same)
+	row, e := t.q.GetTeacherUnmatchedSnapshotDigestCheck(t.ctx, db.GetTeacherUnmatchedSnapshotDigestCheckParams{
+		SchoolID: v.SchoolID,
+		Column2:  data,
+	})
 	if e == nil {
-		if revision > v.Revision || revision == v.Revision && !same {
+		if row.Revision > v.Revision || row.Revision == v.Revision && !row.Same {
 			return c.ErrConflict
 		}
-		if revision == v.Revision {
+		if row.Revision == v.Revision {
 			return nil
 		}
-	} else if !errors.Is(safe(e), c.ErrNotFound) {
+	} else if !errors.Is(e, pgx.ErrNoRows) {
 		return safe(e)
 	}
-	if _, e = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_unmatched_sites WHERE school_id=$1`, v.SchoolID); e != nil {
+	if e = t.q.DeleteTeacherUnmatchedSites(t.ctx, v.SchoolID); e != nil {
 		return safe(e)
 	}
-	if _, e = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_unmatched_sites(school_id,site_id,reason,data)
- SELECT $1,item->>'site_id',item->>'reason',item FROM jsonb_array_elements($2::jsonb) item`, v.SchoolID, string(data)); e != nil {
+	if e = t.q.InsertTeacherUnmatchedSites(t.ctx, db.InsertTeacherUnmatchedSitesParams{
+		SchoolID: v.SchoolID,
+		Column2:  data,
+	}); e != nil {
 		return safe(e)
 	}
-	_, e = t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_unmatched_snapshots(school_id,revision,observed_at,digest) VALUES($1,$2,$3,md5($4::jsonb::text))
- ON CONFLICT(school_id) DO UPDATE SET revision=excluded.revision,observed_at=excluded.observed_at,digest=excluded.digest`, v.SchoolID, v.Revision, v.ObservedAt, string(data))
-	return safe(e)
+	return safe(t.q.UpsertTeacherUnmatchedSnapshot(t.ctx, db.UpsertTeacherUnmatchedSnapshotParams{
+		SchoolID:   v.SchoolID,
+		Revision:   v.Revision,
+		ObservedAt: ts(v.ObservedAt),
+		Column4:    data,
+	}))
 }
+
 func (t *transaction) SearchTeacherUnmatched(school, reason, query, after string, limit int) (c.UnmatchedTeacherSitePage, error) {
 	out := c.UnmatchedTeacherSitePage{Items: []c.UnmatchedTeacherSite{}, ReasonCounts: map[string]int64{}}
-	e := t.tx.QueryRowContext(t.ctx, `SELECT revision,observed_at FROM catalog.teacher_unmatched_snapshots WHERE school_id=$1`, school).Scan(&out.Revision, &out.ObservedAt)
-	if errors.Is(safe(e), c.ErrNotFound) {
+	meta, e := t.q.GetTeacherUnmatchedSnapshotMeta(t.ctx, school)
+	if errors.Is(e, pgx.ErrNoRows) {
 		return out, nil
 	}
 	if e != nil {
 		return out, safe(e)
 	}
-	var raw []byte
-	e = t.tx.QueryRowContext(t.ctx, `SELECT COALESCE(jsonb_object_agg(reason,n),'{}'::jsonb) FROM (SELECT reason,count(*) n FROM catalog.teacher_unmatched_sites WHERE school_id=$1 GROUP BY reason) x`, school).Scan(&raw)
+	out.Revision = meta.Revision
+	if meta.ObservedAt.Valid {
+		t := meta.ObservedAt.Time.UTC()
+		out.ObservedAt = &t
+	}
+	raw, e := t.q.GetTeacherUnmatchedReasonCounts(t.ctx, school)
 	if e != nil {
 		return out, safe(e)
 	}
@@ -138,14 +170,31 @@ func (t *transaction) SearchTeacherUnmatched(school, reason, query, after string
 				out.Total += count
 			}
 		}
-		out.Items, e = list[c.UnmatchedTeacherSite](t, `SELECT data FROM catalog.teacher_unmatched_sites WHERE school_id=$1 AND ($2='' OR reason=$2) AND site_id>$3 ORDER BY site_id LIMIT $4`, school, reason, after, limit)
+		rawItems, e := t.q.ListTeacherUnmatchedSitesNoQuery(t.ctx, db.ListTeacherUnmatchedSitesNoQueryParams{
+			SchoolID: school,
+			Column2:  reason,
+			Column3:  after,
+			Limit:    int32(limit),
+		})
+		out.Items, e = decodeMany[c.UnmatchedTeacherSite](rawItems, e)
 		return out, e
 	}
-	const literalFilter = `AND (strpos(lower(COALESCE(data->>'name','')),lower($3))>0 OR strpos(lower(COALESCE(data->>'unit','')),lower($3))>0)`
-	if e = t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM catalog.teacher_unmatched_sites WHERE school_id=$1 AND ($2='' OR reason=$2) `+literalFilter, school, reason, query).Scan(&out.Total); e != nil {
+	out.Total, e = t.q.CountTeacherUnmatchedSitesWithQuery(t.ctx, db.CountTeacherUnmatchedSitesWithQueryParams{
+		SchoolID: school,
+		Column2:  reason,
+		Column3:  query,
+	})
+	if e != nil {
 		return out, safe(e)
 	}
-	out.Items, e = list[c.UnmatchedTeacherSite](t, `SELECT data FROM catalog.teacher_unmatched_sites WHERE school_id=$1 AND ($2='' OR reason=$2) `+literalFilter+` AND site_id>$4 ORDER BY site_id LIMIT $5`, school, reason, query, after, limit)
+	rawItems, e := t.q.ListTeacherUnmatchedSitesWithQuery(t.ctx, db.ListTeacherUnmatchedSitesWithQueryParams{
+		SchoolID: school,
+		Column2:  reason,
+		Column3:  query,
+		Column4:  after,
+		Limit:    int32(limit),
+	})
+	out.Items, e = decodeMany[c.UnmatchedTeacherSite](rawItems, e)
 	return out, e
 }
 
@@ -155,16 +204,9 @@ func (r *Repository) PruneTeacherRefreshRuns(ctx context.Context, before time.Ti
 	if before.IsZero() || limit < 1 || limit > 1000 {
 		return 0, c.ErrInput
 	}
-	result, err := r.DB.ExecContext(ctx, `WITH removed AS (DELETE FROM catalog.teacher_refresh_runs WHERE id IN (
- SELECT r.id FROM catalog.teacher_refresh_runs r
- WHERE r.status IN ('succeeded','failed','timed_out') AND r.requested_at<$1
-   AND r.id NOT IN (SELECT DISTINCT ON (school_id) id FROM catalog.teacher_refresh_runs ORDER BY school_id,position DESC)
- ORDER BY r.requested_at,r.id LIMIT $2 FOR UPDATE OF r SKIP LOCKED
-) RETURNING id,data)
- INSERT INTO catalog.replays(key,data) SELECT 'teacher-refresh-result:' || id,data FROM removed`, before.UTC(), limit)
-	if err != nil {
-		return 0, safe(err)
-	}
-	n, err := result.RowsAffected()
+	n, err := db.New(r.Pool).PruneTeacherRefreshRuns(ctx, db.PruneTeacherRefreshRunsParams{
+		RequestedAt: ts(before),
+		Limit:       int32(limit),
+	})
 	return n, safe(err)
 }

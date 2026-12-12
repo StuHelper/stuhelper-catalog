@@ -44,7 +44,7 @@ func TestLegacyTextRestoreChecksMembershipAndReplays(t *testing.T) {
 		t.Fatalf("changed pending site: %v", err)
 	}
 	var sites int
-	if err := db.QueryRow("SELECT count(*) FROM catalog.teacher_homepage_sites").Scan(&sites); err != nil || sites != 0 {
+	if err := db.QueryRow(context.Background(), "SELECT count(*) FROM catalog.teacher_homepage_sites").Scan(&sites); err != nil || sites != 0 {
 		t.Fatalf("partial restore: %d %v", sites, err)
 	}
 	if err := s.RestoreTeacherHomepageTextWithReview(ctx, c.Principal{}, in, sum, checked, nil); !errors.Is(err, c.ErrForbidden) {
@@ -60,7 +60,7 @@ func TestLegacyTextRestoreChecksMembershipAndReplays(t *testing.T) {
 		}
 	}
 	var unchanged bool
-	if err := db.QueryRow(`SELECT (SELECT count(*) FROM catalog.teacher_unmatched_sites)=2
+	if err := db.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM catalog.teacher_unmatched_sites)=2
  AND (SELECT count(*) FROM catalog.teacher_homepage_photos)=0
  AND (SELECT count(*) FROM catalog.teacher_homepage_body_refs)=0
  AND (SELECT revision FROM catalog.teacher_homepage_review_state WHERE school_id='school')=1
@@ -117,7 +117,7 @@ func TestReviewedLegacyAmbiguityPreservesMarkerUntilAdminBinding(t *testing.T) {
 	}
 	checkHeld := func() {
 		var ok bool
-		err := db.QueryRow(`SELECT (SELECT official AND homepage_site_id='' AND homepage_url=$1 FROM catalog.teacher_directory WHERE teacher_id='legacy')
+		err := db.QueryRow(context.Background(), `SELECT (SELECT official AND homepage_site_id='' AND homepage_url=$1 FROM catalog.teacher_directory WHERE teacher_id='legacy')
  AND (SELECT count(*) FROM catalog.teacher_unmatched_sites)=1 AND (SELECT jsonb_array_length(legacy_text_receipt->'held') FROM catalog.teacher_site_sources WHERE school_id='school')=1`, held.URL).Scan(&ok)
 		if err != nil || !ok {
 			t.Fatalf("unlinked legacy marker: %v %v", ok, err)

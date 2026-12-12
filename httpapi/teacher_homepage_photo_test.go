@@ -34,7 +34,8 @@ func TestWriteTeacherHomepagePhotoUsesPrivateSameOriginResponse(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/synthetic-photo", nil)
 	writeTeacherHomepagePhoto(w, r, catalog.TeacherHomepageImage{MediaType: "text/html", Bytes: data})
-	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "private, no-store" {
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Cache-Control") != "no-store" ||
+		w.Header().Get("Content-Type") != "application/problem+json" || w.Header().Get("X-Request-ID") == "" {
 		t.Fatalf("unexpected invalid image response %d %v", w.Code, w.Header())
 	}
 }

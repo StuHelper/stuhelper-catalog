@@ -3,13 +3,15 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	c "github.com/StuHelper/stuhelper-catalog"
-	"github.com/jackc/pgx/v5"
 	"sync"
 	"time"
+
+	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
+	"github.com/jackc/pgx/v5"
 )
 
 // Only catalog-owned membership is cached. Every request checks its transactional
@@ -38,26 +40,37 @@ type directoryCacheEntry struct {
 	selection *directorySelection
 	revision  int64
 	bytes     int
-	used      uint64
 	expires   time.Time
 }
 type directoryCache struct {
 	mu                      sync.Mutex
-	pinned                  map[string]directoryCacheEntry
-	entries                 map[string]directoryCacheEntry
+	pinned                  *simplelru.LRU[string, directoryCacheEntry]
+	entries                 *simplelru.LRU[string, directoryCacheEntry]
 	building                map[string]chan struct{}
-	used                    uint64
 	bytes                   int
+	pinnedBytes             int
 	hits, misses, evictions uint64
 }
 
 func (r *Repository) directoryCache() *directoryCache {
 	r.directoryOnce.Do(func() {
-		r.directoryData = &directoryCache{
-			pinned:   map[string]directoryCacheEntry{},
-			entries:  map[string]directoryCacheEntry{},
-			building: map[string]chan struct{}{},
+		cache := &directoryCache{building: make(map[string]chan struct{})}
+		makePool := func(limit int, pin bool) *simplelru.LRU[string, directoryCacheEntry] {
+			pool, err := simplelru.NewLRU(limit, func(_ string, entry directoryCacheEntry) {
+				cache.bytes -= entry.bytes
+				if pin {
+					cache.pinnedBytes -= entry.bytes
+				}
+				cache.evictions++
+			})
+			if err != nil {
+				panic(err)
+			}
+			return pool
 		}
+		cache.entries = makePool(directoryCacheEntries, false)
+		cache.pinned = makePool(directoryPinnedEntries, true)
+		r.directoryData = cache
 	})
 	return r.directoryData
 }
@@ -65,7 +78,7 @@ func (r *Repository) directoryCache() *directoryCache {
 func (r *Repository) DirectoryCacheMetrics() c.DirectoryCacheMetrics {
 	cache := r.directoryCache()
 	cache.mu.Lock()
-	entries := len(cache.pinned) + len(cache.entries)
+	entries := cache.pinned.Len() + cache.entries.Len()
 	bytes := cache.bytes
 	defer cache.mu.Unlock()
 	return c.DirectoryCacheMetrics{
@@ -87,59 +100,40 @@ func (r *Repository) OperationalMetrics(ctx context.Context, now time.Time) (c.O
 		Cache:       r.DirectoryCacheMetrics(),
 		Projections: []c.SchoolProjectionMetrics{},
 	}
-	if err := r.DB.QueryRowContext(ctx, `SELECT count(*) FROM catalog.outbox WHERE sent_at IS NULL`).Scan(&out.PendingOutbox); err != nil {
-		return c.OperationalMetrics{}, safe(err)
+	q := db.New(r.Pool)
+	outboxQueue := r.outboxQueue()
+	if outboxQueue == nil {
+		return c.OperationalMetrics{}, c.ErrUnavailable
 	}
-	rows, err := r.DB.QueryContext(ctx, `SELECT COALESCE(h.school_id,f.school_id) AS school_id,
- COALESCE(h.version,0), g.built_at, COALESCE(f.reason,''), f.failed_at
- FROM catalog.projection_heads h
- LEFT JOIN catalog.projection_generations g ON g.version=h.version
- FULL OUTER JOIN catalog.projection_failures f ON f.school_id=h.school_id
- ORDER BY school_id LIMIT 1000`)
+	stats, err := outboxQueue.BacklogStats(ctx, r.Pool)
 	if err != nil {
 		return c.OperationalMetrics{}, safe(err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var item c.SchoolProjectionMetrics
-		var builtAt, failedAt sql.NullTime
-		if err := rows.Scan(&item.SchoolID, &item.Version, &builtAt, &item.LastFailureReason, &failedAt); err != nil {
-			return c.OperationalMetrics{}, safe(err)
+	out.PendingOutboxEvents = stats.PendingCount
+	rows, err := q.ListOperationalProjectionMetrics(ctx)
+	if err != nil {
+		return c.OperationalMetrics{}, safe(err)
+	}
+	for _, row := range rows {
+		item := c.SchoolProjectionMetrics{
+			SchoolID:          row.SchoolID,
+			Version:           row.Version,
+			LastFailureReason: row.LastFailureReason,
 		}
-		if builtAt.Valid {
-			t := builtAt.Time.UTC()
+		if row.BuiltAt.Valid {
+			t := row.BuiltAt.Time.UTC()
 			item.BuiltAt = &t
 			if age := int64(now.Sub(t).Seconds()); age > 0 {
 				item.AgeSeconds = age
 			}
 		}
-		if failedAt.Valid {
-			t := failedAt.Time.UTC()
+		if row.FailedAt.Valid {
+			t := row.FailedAt.Time.UTC()
 			item.LastFailedAt = &t
 		}
 		out.Projections = append(out.Projections, item)
 	}
-	if err := rows.Err(); err != nil {
-		return c.OperationalMetrics{}, safe(err)
-	}
 	return out, nil
-}
-
-func (cache *directoryCache) evictOldest(pool map[string]directoryCacheEntry) bool {
-	oldestKey := ""
-	var oldest uint64
-	for k, entry := range pool {
-		if oldestKey == "" || entry.used < oldest {
-			oldestKey, oldest = k, entry.used
-		}
-	}
-	if oldestKey == "" {
-		return false
-	}
-	cache.bytes -= pool[oldestKey].bytes
-	delete(pool, oldestKey)
-	cache.evictions++
-	return true
 }
 
 func (cache *directoryCache) get(ctx context.Context, key string, revision int64, pin bool, build func() (*directorySelection, int, error)) (*directorySelection, error) {
@@ -149,14 +143,12 @@ func (cache *directoryCache) get(ctx context.Context, key string, revision int64
 	}
 	for {
 		cache.mu.Lock()
-		cache.used++
 		pool := cache.entries
 		if pin {
 			pool = cache.pinned
 		}
-		if entry, ok := pool[key]; ok && entry.revision == revision && time.Now().Before(entry.expires) {
-			entry.used = cache.used
-			pool[key] = entry
+		if entry, ok := pool.Peek(key); ok && entry.revision == revision && time.Now().Before(entry.expires) {
+			pool.Get(key)
 			cache.hits++
 			cache.mu.Unlock()
 			return entry.selection, nil
@@ -174,51 +166,55 @@ func (cache *directoryCache) get(ctx context.Context, key string, revision int64
 		cache.building[key] = ready
 		cache.misses++
 		cache.mu.Unlock()
+		// A builder uses its caller's transaction. Waiters recheck their own
+		// revision after wakeup and can abandon the wait independently.
+		defer func() {
+			cache.mu.Lock()
+			delete(cache.building, key)
+			close(ready)
+			cache.mu.Unlock()
+		}()
 		value, size, err := build()
-		cache.mu.Lock()
 		if err == nil && size <= directoryCacheBytes {
-			pool := cache.entries
-			if pin {
-				pool = cache.pinned
-			}
-			old, exists := pool[key]
-			// A slow transaction cannot replace a newer committed generation.
-			if !exists || old.revision <= revision {
-				if exists {
-					cache.bytes -= old.bytes
-					delete(pool, key)
-				}
-				if pin {
-					for cache.bytes+size > directoryCacheBytes && cache.evictOldest(cache.entries) {
-					}
-					for len(cache.pinned) >= directoryPinnedEntries || cache.bytes+size > directoryCacheBytes {
-						if !cache.evictOldest(cache.pinned) {
-							break
-						}
-					}
-					cache.used++
-					cache.pinned[key] = directoryCacheEntry{value, revision, size, cache.used, time.Now().Add(5 * time.Minute)}
-					cache.bytes += size
-				} else {
-					for len(cache.entries) >= directoryCacheEntries || cache.bytes+size > directoryCacheBytes {
-						if !cache.evictOldest(cache.entries) {
-							break
-						}
-					}
-					if len(cache.entries) < directoryCacheEntries && cache.bytes+size <= directoryCacheBytes {
-						cache.used++
-						cache.entries[key] = directoryCacheEntry{value, revision, size, cache.used, time.Now().Add(5 * time.Minute)}
-						cache.bytes += size
-					}
-				}
-			}
+			cache.store(key, pin, directoryCacheEntry{value, revision, size, time.Now().Add(5 * time.Minute)})
 		}
-		delete(cache.building, key)
-		close(ready)
-		cache.mu.Unlock()
 		return value, err
 	}
 }
+
+func (cache *directoryCache) store(key string, pin bool, entry directoryCacheEntry) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	pool := cache.entries
+	if pin {
+		pool = cache.pinned
+	}
+	// Updating an existing key does not run the LRU eviction callback.
+	previous, exists := pool.Peek(key)
+	if exists && previous.revision > entry.revision {
+		return
+	}
+	if !pin && cache.pinnedBytes+entry.bytes > directoryCacheBytes {
+		return
+	}
+	if exists {
+		cache.bytes -= previous.bytes
+	}
+	if pin {
+		cache.pinnedBytes += entry.bytes - previous.bytes
+	}
+	pool.Add(key, entry)
+	cache.bytes += entry.bytes
+	// Filtered pages make room for unfiltered pages, never the reverse.
+	for cache.bytes > directoryCacheBytes {
+		if cache.entries.Len() > 0 {
+			cache.entries.RemoveOldest()
+		} else {
+			cache.pinned.RemoveOldest()
+		}
+	}
+}
+
 func (t *transaction) directorySelection(q c.DirectoryQuery) (*directorySelection, error) {
 	var revision, pendingHomepageRevision int64
 	if t.projectionRead {
@@ -231,8 +227,12 @@ func (t *transaction) directorySelection(q c.DirectoryQuery) (*directorySelectio
 		if err != nil {
 			return nil, err
 		}
-	} else if err := t.tx.QueryRowContext(t.ctx, `SELECT revision FROM catalog.directory_revision WHERE singleton`).Scan(&revision); err != nil {
-		return nil, safe(err)
+	} else {
+		var err error
+		revision, err = t.q.GetDirectoryRevision(t.ctx)
+		if err != nil {
+			return nil, safe(err)
+		}
 	}
 	input, err := json.Marshal([]any{q.Kind, q.SchoolID, q.Query, q.DepartmentID, q.DepartmentIDs, q.CategoryID, q.CategoryIDs, q.NatureID, q.TeacherID, q.CreditsMin, q.CreditsMax, t.requireTeacherDirectory, t.projectionRead, pendingHomepageRevision})
 	if err != nil {
@@ -243,24 +243,30 @@ func (t *transaction) directorySelection(q c.DirectoryQuery) (*directorySelectio
 	unfiltered := q.Query == "" && q.DepartmentID == "" && len(q.DepartmentIDs) == 0 && q.CategoryID == "" && len(q.CategoryIDs) == 0 && q.NatureID == "" && q.TeacherID == "" && q.CreditsMin == nil && q.CreditsMax == nil
 	return t.directoryData.get(t.ctx, key, revision, unfiltered, func() (*directorySelection, int, error) {
 		var raw []byte
-		query, args, err := directorySelectionQuery(q)
+		var query string
+		var args []any
+		var err error
 		if t.projectionRead {
 			query, args, err = projectedSelectionQuery(q, revision, pendingHomepageRevision != 0)
 			if unfiltered && pendingHomepageRevision == 0 {
 				// Older publications stored candidates without their nature memberships.
 				// Recompute them from the same immutable version on the first cache miss.
-				err = t.tx.QueryRowContext(t.ctx, `SELECT CASE WHEN jsonb_array_length(data->'candidates')=0
- OR (data->'candidates'->0) ? 'natures' THEN data END FROM catalog.projection_selections WHERE version=$1 AND kind=$2`, revision, q.Kind).Scan(&raw)
+				raw, err = t.q.GetProjectedSelectionCached(t.ctx, db.GetProjectedSelectionCachedParams{
+					Version: revision,
+					Kind:    q.Kind,
+				})
 				if err != nil {
 					return nil, 0, safe(err)
 				}
 			}
+		} else {
+			query, args, err = directorySelectionQuery(q)
 		}
 		if err != nil {
 			return nil, 0, err
 		}
 		if raw == nil {
-			if err = t.tx.QueryRowContext(t.ctx, query, append([]any{pgx.QueryExecModeExec}, args...)...).Scan(&raw); err != nil {
+			if err = t.tx.QueryRow(t.ctx, query, append([]any{pgx.QueryExecModeExec}, args...)...).Scan(&raw); err != nil {
 				return nil, 0, safe(err)
 			}
 		}

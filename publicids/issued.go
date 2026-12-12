@@ -120,7 +120,7 @@ func catalogKind(kind string) bool {
 
 func explicitCatalogField(field string) bool {
 	switch field {
-	case "course_id", "course_ids", "teacher_id", "teacher_ids", "term_id", "term_ids", "category_id", "category_ids", "department_id", "department_ids", "nature_id", "nature_ids", "term_course_id", "term_course_ids", "class_id", "class_ids", "schedule_id", "schedule_ids", "assignment_id", "assignment_ids", "canonical_id", "latest_term_id", "candidate_teacher_ids", "matched_department_id", "auto_teacher_id", "project_course_id", "sports_course_id":
+	case "course_id", "course_ids", "teacher_id", "teacher_ids", "term_id", "term_ids", "department_id", "department_ids", "nature_id", "nature_ids", "term_course_id", "term_course_ids", "class_id", "class_ids", "schedule_id", "schedule_ids", "assignment_id", "assignment_ids", "canonical_id", "latest_term_id", "candidate_teacher_ids", "matched_department_id", "auto_teacher_id", "project_course_id", "sports_course_id":
 		return true
 	}
 	return false
@@ -133,7 +133,16 @@ func catalogReferenceField(scope, field, container string, record map[string]any
 	section, _, _ := strings.Cut(strings.TrimPrefix(scope, "/api/v1/"), "/")
 	kind, _ := record["kind"].(string)
 	source, _ := record["source"].(string)
-	if field == "target_id" {
+	// Resource categories have their own namespace. Only the academic
+	// directory uses catalog category references.
+	switch field {
+	case "category_id", "category_ids":
+		return section == "catalog"
+	case "offering_id":
+		return section == "resources"
+	case "target_ids":
+		return section == "favorites" && catalogKind(kind)
+	case "target_id":
 		return section == "reviews" || source == "catalog" || section == "open-platform" && strings.HasSuffix(scope, "/public_reviews") ||
 			(section == "favorites" || section == "search") && catalogKind(kind) ||
 			section == "catalog" && (strings.HasSuffix(scope, "/merge") || strings.HasSuffix(scope, "/merge-preview") || container == "mappings")
@@ -155,6 +164,11 @@ func catalogReferenceField(scope, field, container string, record map[string]any
 	}
 	if source == "catalog" || section == "catalog" && catalogKind(kind) {
 		return true
+	}
+	// Composer options are catalog references consumed by the next term
+	// selection, teacher lookup and review submission. Draft IDs are local to reviews.
+	if scope == "/api/v1/reviews/compose" {
+		return container == "terms" || container == "teachers"
 	}
 	if section != "catalog" {
 		return container == "target" && catalogKind(kind) && (section == "search" || section == "favorites") ||
@@ -227,7 +241,13 @@ func queryReferences(scope string, query url.Values, transform referenceTransfor
 			continue
 		}
 		for i, value := range values {
-			mapped, err := mapList(value, transform)
+			var mapped string
+			var err error
+			if field == "target_ids" && scope == "/api/v1/favorites/items" {
+				mapped, err = transform(value)
+			} else {
+				mapped, err = mapList(value, transform)
+			}
 			if err != nil {
 				return err
 			}
@@ -262,9 +282,9 @@ func (c *Codec) requestIssued(ctx context.Context, target *url.URL, query url.Va
 	return pathReferences(target, translate)
 }
 
-func (c *Codec) jsonIssued(ctx context.Context, scope string, data any, incoming bool) (any, error) {
+func (c *Codec) jsonIssued(ctx context.Context, scope string, data any, incoming bool) (any, bool, error) {
 	if c.issued == nil {
-		return data, nil
+		return data, false, nil
 	}
 	var references []string
 	collect := func(value string) (string, error) {
@@ -274,9 +294,18 @@ func (c *Codec) jsonIssued(ctx context.Context, scope string, data any, incoming
 	_, _ = walkIssuedJSON(scope, "", "", nil, data, collect, incoming)
 	translate, err := c.issuedTransform(ctx, references, incoming)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return walkIssuedJSON(scope, "", "", nil, data, translate, incoming)
+	changed := false
+	tracked := func(value string) (string, error) {
+		out, err := translate(value)
+		if err == nil && out != value {
+			changed = true
+		}
+		return out, err
+	}
+	mapped, err := walkIssuedJSON(scope, "", "", nil, data, tracked, incoming)
+	return mapped, changed, err
 }
 
 func walkIssuedJSON(scope, field, container string, record map[string]any, value any, transform referenceTransform, incoming bool) (any, error) {

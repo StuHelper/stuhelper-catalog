@@ -12,7 +12,7 @@ import (
 func TestGuardCatalogCursorsBoundDepthAndReadScope(t *testing.T) {
 	service, admin, input := fixture(t)
 	repo := service.Repo.(*postgres.Repository)
-	if _, err := repo.DB.ExecContext(t.Context(), `UPDATE catalog.list_cursor_key SET key=key WHERE false`); err == nil {
+	if _, err := repo.Pool.Exec(t.Context(), `UPDATE catalog.list_cursor_key SET key=key WHERE false`); err == nil {
 		t.Fatal("catalog runtime role can update list cursor key")
 	}
 	for i := range 102 {

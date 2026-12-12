@@ -24,8 +24,8 @@ func TestOwnScheduleDoesNotScanUnrelatedMeetings(t *testing.T) {
 	}
 	// The fixture's concrete repository supplies an isolated runtime connection.
 	// Bulk synthetic background rows reproduce the production relation cardinality.
-	db := s.Repo.(*postgres.Repository).DB
-	if _, err := db.Exec(`INSERT INTO catalog.objects(id,school_id,kind,name,department_id,category_id,nature_id,course_id,term_id,term_course_id,class_id,teacher_id,data)
+	db := s.Repo.(*postgres.Repository).Pool
+	if _, err := db.Exec(context.Background(), `INSERT INTO catalog.objects(id,school_id,kind,name,department_id,category_id,nature_id,course_id,term_id,term_course_id,class_id,teacher_id,data)
  SELECT 'unrelated-meeting-'||n,'school','schedule','Unrelated','','','','','','','class2','',
  jsonb_build_object('object',jsonb_build_object('id','unrelated-meeting-'||n,'school_id','school','kind','schedule','class_id','class2','name','Unrelated','location','Other room'))
  FROM generate_series(1,100000) n; ANALYZE catalog.objects; ANALYZE catalog.enrollments`); err != nil {
@@ -102,8 +102,8 @@ func TestOwnSchedulePreservesClassAliasesAndCurrentVisibility(t *testing.T) {
 	}
 	// Class aliases are supported by the repository read contract even though
 	// the public merge command currently accepts only courses and teachers.
-	db := s.Repo.(*postgres.Repository).DB
-	if _, err := db.Exec("INSERT INTO catalog.redirects(alias_id,canonical_id,reason,created_at) VALUES('class1','class2','synthetic relation alias',now())"); err != nil {
+	db := s.Repo.(*postgres.Repository).Pool
+	if _, err := db.Exec(context.Background(), "INSERT INTO catalog.redirects(alias_id,canonical_id,reason,created_at) VALUES('class1','class2','synthetic relation alias',now())"); err != nil {
 		t.Fatal(err)
 	}
 	page, err := s.MySchedule(ctx, c.Principal{Subject: "issuer:student"}, "term1", "", 100)
@@ -132,9 +132,8 @@ func TestOwnScheduleSkewedClassPlanIsBounded(t *testing.T) {
 	if _, err := s.Import(context.Background(), admin, "skewed-seed", in); err != nil {
 		t.Fatal(err)
 	}
-	db := s.Repo.(*postgres.Repository).DB
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`INSERT INTO catalog.objects(id,school_id,kind,name,department_id,category_id,nature_id,course_id,term_id,term_course_id,class_id,teacher_id,data)
+	db := limitPoolConns(t, s.Repo.(*postgres.Repository), 1)
+	if _, err := db.Exec(context.Background(), `INSERT INTO catalog.objects(id,school_id,kind,name,department_id,category_id,nature_id,course_id,term_id,term_course_id,class_id,teacher_id,data)
  SELECT 'background-'||n,'school','schedule','Background','','','','','','','class2','',
  jsonb_build_object('object',jsonb_build_object('id','background-'||n,'school_id','school','kind','schedule','class_id','class2','name','Background','location','Other room'))
  FROM generate_series(1,100000) n;

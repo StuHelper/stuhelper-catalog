@@ -2,37 +2,38 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
+	"embed"
+
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/StuHelper/stuhelper-platform/migrate"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Migrate applies the catalog schema and activity calendar as the migration identity. Statistics and
-// the visibility map are refreshed after commit so the covering indexes can be
-// used on an existing directory. A canceled maintenance step can be retried:
-// business rows are retained and Schema is idempotent.
-func Migrate(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+// Migrate applies the embedded Goose SQL migrations for the catalog schema and
+// refreshes table statistics and visibility maps after commit.
+func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := migrate.Up(ctx, pool, migrate.Options{
+		Schema: "catalog",
+		FS:     migrationsFS,
+		Dir:    "migrations",
+	}); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, Schema); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	_, err = db.ExecContext(ctx, `VACUUM (ANALYZE) catalog.objects`)
+	_, err := pool.Exec(ctx, `VACUUM (ANALYZE) catalog.objects`)
 	return err
 }
 
 // RollbackActivityCalendar restores UTC buckets while retaining views recorded
 // under the Beijing calendar. Quiesce application and relay writes during the
 // cutover, and rebuild dependent projections before resuming service.
-func RollbackActivityCalendar(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, `DO $$ BEGIN
- IF to_regprocedure('catalog.use_beijing_activity_days(boolean)') IS NOT NULL THEN
-  PERFORM catalog.use_beijing_activity_days(false);
- END IF;
-END $$`)
-	return err
+func RollbackActivityCalendar(ctx context.Context, pool *pgxpool.Pool) error {
+	q := db.New(pool)
+	exists, err := q.HasUseBeijingActivityDays(ctx)
+	if err != nil || !exists {
+		return err
+	}
+	return q.UseBeijingActivityDaysFalse(ctx)
 }

@@ -3,10 +3,12 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
+	"errors"
 	"net/netip"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // A fixed database minute is shared by every serving process. Take the global
@@ -15,41 +17,36 @@ func (r *Repository) TakeTeacherImageSignature(ctx context.Context, user string,
 	if user == "" || !ip.IsValid() {
 		return c.ErrInput
 	}
-	tx, err := r.DB.BeginTx(ctx, nil)
+	tx, err := r.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return safe(err)
 	}
-	defer tx.Rollback()
-	const take = `INSERT INTO catalog.teacher_image_signature_limits AS l (scope, identity_hash, window_start, issued)
- VALUES ($1,$2,date_trunc('minute',transaction_timestamp()),1)
- ON CONFLICT (scope,identity_hash) DO UPDATE SET window_start=EXCLUDED.window_start,
- issued=CASE WHEN l.window_start<EXCLUDED.window_start THEN 1 ELSE l.issued+1 END
- WHERE l.window_start<EXCLUDED.window_start OR (l.window_start=EXCLUDED.window_start AND l.issued<$3) RETURNING issued`
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
 	counters := []struct {
 		scope, identity string
-		limit           int
+		limit           int32
 	}{{"global", "", 1200}, {"user", user, 120}, {"ip", ip.Unmap().String(), 240}}
 	for _, counter := range counters {
 		hash := sha256.Sum256([]byte(counter.identity))
-		var n int
-		err = tx.QueryRowContext(ctx, take, counter.scope, hash[:], counter.limit).Scan(&n)
-		if err == sql.ErrNoRows {
-			var seconds int
-			if err = tx.QueryRowContext(ctx, `SELECT LEAST(60,GREATEST(1,CEIL(EXTRACT(EPOCH FROM date_trunc('minute',now())+interval '1 minute'-clock_timestamp()))))::int`).Scan(&seconds); err != nil {
+		_, err = q.TakeTeacherImageSignatureCounter(ctx, db.TakeTeacherImageSignatureCounterParams{
+			Scope:        counter.scope,
+			IdentityHash: hash[:],
+			Issued:       counter.limit,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			seconds, err := q.GetTeacherImageSignatureRetryAfter(ctx)
+			if err != nil {
 				return safe(err)
 			}
-			return c.TeacherImageRateLimit{RetryAfter: seconds}
+			return c.TeacherImageRateLimit{RetryAfter: int(seconds)}
 		}
 		if err != nil {
 			return safe(err)
 		}
 	}
-	_, err = tx.ExecContext(ctx, pruneImageCounters, 8)
-	if err != nil {
+	if err = q.PruneTeacherImageSignatureLimits(ctx, 8); err != nil {
 		return safe(err)
 	}
-	return safe(tx.Commit())
+	return safe(tx.Commit(ctx))
 }
-
-const pruneImageCounters = `DELETE FROM catalog.teacher_image_signature_limits WHERE ctid IN
- (SELECT ctid FROM catalog.teacher_image_signature_limits WHERE window_start<now()-interval '1 minute' ORDER BY window_start LIMIT $1 FOR UPDATE SKIP LOCKED)`

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
 )
 
 type homepageSiteRow struct {
@@ -64,7 +65,10 @@ func (t *transaction) saveTeacherHomepageSites(in c.TeacherSiteSnapshot, bodyIma
 	if err := t.writeHomepageSiteRows(in); err != nil {
 		return err
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_homepage_sites WHERE school_id=$1 AND revision<>$2`, in.SchoolID, in.Revision); err != nil {
+	if err := t.q.DeleteStaleTeacherHomepageSites(t.ctx, db.DeleteStaleTeacherHomepageSitesParams{
+		SchoolID: in.SchoolID,
+		Revision: in.Revision,
+	}); err != nil {
 		return safe(err)
 	}
 	if err := t.replaceTeacherHomepageBodyMedia(in, bodyImageBudget); err != nil {
@@ -89,7 +93,7 @@ func (t *transaction) writeHomepageSiteRows(in c.TeacherSiteSnapshot) error {
 		if err != nil {
 			return c.ErrInput
 		}
-		if err := t.upsertHomepageSites(in.SchoolID, in.Revision, string(raw)); err != nil {
+		if err := t.upsertHomepageSites(in.SchoolID, in.Revision, raw); err != nil {
 			return err
 		}
 		clear(batch)
@@ -131,22 +135,16 @@ func (t *transaction) writeHomepageSiteRows(in c.TeacherSiteSnapshot) error {
 	return nil
 }
 
-func (t *transaction) upsertHomepageSites(school string, revision int64, raw string) error {
-	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_homepage_sites(
- school_id,site_id,revision,name,unit,url,reason,candidate_ids,candidate_count,profile,body_media,photo_id,auto_teacher_id,auto_name,auto_department_id)
- SELECT $1,r.site_id,$2,r.name,r.unit,r.url,r.reason,COALESCE(r.candidate_ids,ARRAY[]::text[]),r.candidate_count,
- r.profile,r.body_media,r.photo_id,r.auto_teacher_id,r.auto_name,r.auto_department_id
- FROM jsonb_to_recordset($3::jsonb) AS r(site_id text,name text,unit text,url text,reason text,
- candidate_ids text[],candidate_count bigint,profile jsonb,body_media jsonb,photo_id text,auto_teacher_id text,auto_name text,auto_department_id text)
- ON CONFLICT(school_id,site_id) DO UPDATE SET revision=excluded.revision,name=excluded.name,unit=excluded.unit,
- partial_dates='{}',partial_base=NULL,partial_digest='',url=excluded.url,reason=excluded.reason,candidate_ids=excluded.candidate_ids,candidate_count=excluded.candidate_count,profile=excluded.profile,body_media=excluded.body_media,
- photo_id=excluded.photo_id,auto_teacher_id=excluded.auto_teacher_id,auto_name=excluded.auto_name,auto_department_id=excluded.auto_department_id`,
-		school, revision, raw)
-	return safe(err)
+func (t *transaction) upsertHomepageSites(school string, revision int64, raw []byte) error {
+	return safe(t.q.UpsertHomepageSites(t.ctx, db.UpsertHomepageSitesParams{
+		SchoolID: school,
+		Revision: revision,
+		Column3:  raw,
+	}))
 }
 
 func (t *transaction) saveTeacherHomepageTeachers(in c.TeacherSiteSnapshot) error {
-	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_homepage_teachers WHERE school_id=$1`, in.SchoolID); err != nil {
+	if err := t.q.DeleteTeacherHomepageTeachers(t.ctx, in.SchoolID); err != nil {
 		return safe(err)
 	}
 	type row struct {
@@ -164,15 +162,10 @@ func (t *transaction) saveTeacherHomepageTeachers(in c.TeacherSiteSnapshot) erro
 		if err != nil {
 			return c.ErrInput
 		}
-		result, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_homepage_teachers(school_id,teacher_id,reason,candidate_ids,candidate_count)
- SELECT $1,o.id,r.reason,COALESCE(r.candidate_ids,ARRAY[]::text[]),r.candidate_count
- FROM jsonb_to_recordset($2::jsonb) r(teacher_id text,reason text,candidate_ids text[],candidate_count bigint)
- JOIN catalog.objects o ON o.id=r.teacher_id AND o.school_id=$1 AND o.kind='teacher'
- WHERE o.id=catalog.canonical(o.id)`, in.SchoolID, string(raw))
-		if err != nil {
-			return safe(err)
-		}
-		inserted, err := result.RowsAffected()
+		inserted, err := t.q.InsertTeacherHomepageTeachers(t.ctx, db.InsertTeacherHomepageTeachersParams{
+			SchoolID: in.SchoolID,
+			Column2:  raw,
+		})
 		if err != nil {
 			return safe(err)
 		}
@@ -184,17 +177,11 @@ func (t *transaction) saveTeacherHomepageTeachers(in c.TeacherSiteSnapshot) erro
 }
 
 func (t *transaction) saveTeacherHomepagePhotos(in c.TeacherSiteSnapshot) error {
-	type storedPhoto struct {
-		SiteID, ID, MediaType string
-		Width, Height         int
-	}
-	reusable, err := list[storedPhoto](t, `SELECT jsonb_build_object('SiteID',p.site_id,'ID',p.photo_id,'MediaType',p.media_type,'Width',p.width,'Height',p.height)
- FROM catalog.teacher_homepage_photos p JOIN catalog.teacher_homepage_sites s
- ON s.school_id=p.school_id AND s.site_id=p.site_id AND s.photo_id=p.photo_id WHERE p.school_id=$1`, in.SchoolID)
+	reusable, err := t.q.ListReusableHomepagePhotos(t.ctx, in.SchoolID)
 	if err != nil {
-		return err
+		return safe(err)
 	}
-	existing := make(map[string]storedPhoto, len(reusable))
+	existing := make(map[string]db.ListReusableHomepagePhotosRow, len(reusable))
 	for _, photo := range reusable {
 		existing[photo.SiteID] = photo
 	}
@@ -204,7 +191,7 @@ func (t *transaction) saveTeacherHomepagePhotos(in c.TeacherSiteSnapshot) error 
 		}
 		image := *site.Photo
 		stored := existing[site.SiteID]
-		if stored.ID == image.ID && stored.MediaType == image.MediaType && stored.Width == image.Width && stored.Height == image.Height {
+		if stored.PhotoID == image.ID && stored.MediaType == image.MediaType && int(stored.Width) == image.Width && int(stored.Height) == image.Height {
 			continue
 		}
 		if len(image.Bytes) == 0 {
@@ -226,64 +213,41 @@ func (t *transaction) saveTeacherHomepagePhotos(in c.TeacherSiteSnapshot) error 
 			return err
 		}
 	}
-	_, err = t.tx.ExecContext(t.ctx, `DELETE FROM catalog.teacher_homepage_photos p USING catalog.teacher_homepage_sites s
- WHERE p.school_id=$1 AND s.school_id=p.school_id AND s.site_id=p.site_id AND s.photo_id<>p.photo_id`, in.SchoolID)
-	return safe(err)
+	return safe(t.q.DeleteStaleHomepagePhotos(t.ctx, in.SchoolID))
 }
 
 func (t *transaction) bumpHomepageReview(school string) error {
-	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_homepage_review_state(school_id,revision) VALUES($1,1)
- ON CONFLICT(school_id) DO UPDATE SET revision=teacher_homepage_review_state.revision+1`, school)
-	return safe(err)
+	return safe(t.q.BumpHomepageReviewState(t.ctx, school))
 }
 
 // Manual decisions reserve a site and, for a binding, a catalog teacher. A
 // reservation survives a missing website; only a currently usable site may
 // supply the official marker. Automatic evidence remains available for revoke.
 func (t *transaction) applyHomepageMembership(school string, at time.Time) ([]string, error) {
-	return list[string](t, `WITH links AS MATERIALIZED (
- SELECT d.teacher_id,s.site_id,s.url,'' AS name,'' AS department_id,true AS manual
- FROM catalog.teacher_homepage_decisions d JOIN catalog.teacher_homepage_sites s USING(school_id,site_id)
- WHERE d.school_id=$1 AND d.action='bind' AND s.reason<>'site_unavailable'
- UNION ALL
- SELECT s.auto_teacher_id,s.site_id,s.url,s.auto_name,s.auto_department_id,false
- FROM catalog.teacher_homepage_sites s
- WHERE s.school_id=$1 AND s.reason<>'site_unavailable' AND s.auto_teacher_id<>''
- AND NOT EXISTS(SELECT 1 FROM catalog.teacher_homepage_decisions d WHERE d.school_id=$1 AND
- ((d.site_id=s.site_id AND d.action IN ('bind','reject')) OR (d.teacher_id=s.auto_teacher_id AND d.action='bind')))
- ), cleared AS (
- UPDATE catalog.teacher_directory td SET official=false,matched_name='',matched_department_id='',homepage_url='',
- homepage_site_id='',homepage_manual=false,official_updated_at=$2,updated_at=$2
- WHERE td.school_id=$1 AND td.official AND NOT EXISTS(SELECT 1 FROM links l WHERE l.teacher_id=td.teacher_id)
- AND NOT (td.homepage_site_id='' AND EXISTS (
- SELECT FROM catalog.teacher_site_sources src
- CROSS JOIN LATERAL jsonb_to_recordset(src.legacy_text_receipt->'held') h(site_id text,teacher_id text)
- JOIN catalog.teacher_homepage_sites hs ON hs.school_id=$1 AND hs.site_id=h.site_id
- WHERE src.school_id=$1 AND hs.revision=(src.legacy_text_receipt->>'source_revision')::bigint
- AND hs.url=td.homepage_url AND h.teacher_id=td.teacher_id AND NOT EXISTS (
- SELECT FROM catalog.teacher_homepage_decisions d WHERE d.school_id=$1 AND d.site_id=h.site_id AND d.action IN ('bind','reject'))))
- RETURNING teacher_id
- ), activated AS (
- INSERT INTO catalog.teacher_directory AS td(teacher_id,school_id,official,matched_name,matched_department_id,homepage_url,homepage_site_id,
- homepage_manual,official_updated_at,updated_at)
- SELECT teacher_id,$1,true,name,department_id,url,site_id,manual,$2,$2 FROM links
- ON CONFLICT(teacher_id) DO UPDATE SET official=true,matched_name=excluded.matched_name,matched_department_id=excluded.matched_department_id,
- homepage_url=excluded.homepage_url,homepage_site_id=excluded.homepage_site_id,homepage_manual=excluded.homepage_manual,
- official_updated_at=excluded.official_updated_at,updated_at=excluded.updated_at
- WHERE NOT td.official OR (td.matched_name,td.matched_department_id,td.homepage_url,td.homepage_site_id,td.homepage_manual)
- IS DISTINCT FROM (excluded.matched_name,excluded.matched_department_id,excluded.homepage_url,excluded.homepage_site_id,excluded.homepage_manual)
- RETURNING teacher_id
- )
- SELECT to_jsonb(teacher_id) FROM cleared UNION ALL SELECT to_jsonb(teacher_id) FROM activated`, school, at)
+	changed, err := t.q.ApplyHomepageMembership(t.ctx, db.ApplyHomepageMembershipParams{
+		SchoolID:          school,
+		OfficialUpdatedAt: ts(at),
+	})
+	if err != nil {
+		return nil, safe(err)
+	}
+	if changed == nil {
+		return []string{}, nil
+	}
+	return changed, nil
 }
 
 func (t *transaction) writeHomepagePhoto(school, siteID string, image c.TeacherHomepageImage) error {
 	key := c.TeacherImageKey{Kind: c.SitePortrait, School: school, OwnerID: siteID, Digest: image.ID}
 	return t.writeTeacherImage(key, image.Bytes, func(inline []byte) error {
-		_, err := t.tx.ExecContext(t.ctx, `INSERT INTO catalog.teacher_homepage_photos(school_id,site_id,photo_id,media_type,width,height,data)
- VALUES($1,$2,$3,$4,$5,$6,$7)
- ON CONFLICT(school_id,site_id,photo_id) DO UPDATE SET media_type=excluded.media_type,width=excluded.width,height=excluded.height,data=excluded.data`,
-			school, siteID, image.ID, image.MediaType, image.Width, image.Height, inline)
-		return safe(err)
+		return safe(t.q.UpsertHomepagePhoto(t.ctx, db.UpsertHomepagePhotoParams{
+			SchoolID:  school,
+			SiteID:    siteID,
+			PhotoID:   image.ID,
+			MediaType: image.MediaType,
+			Width:     int32(image.Width),
+			Height:    int32(image.Height),
+			Data:      inline,
+		}))
 	})
 }

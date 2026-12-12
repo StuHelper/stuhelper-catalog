@@ -1,7 +1,7 @@
 ---
 type: spec
 status: Accepted
-updated: 2026-11-29
+updated: 2026-12-10
 ---
 
 # 结构化课表与日历
@@ -30,7 +30,7 @@ GET 和 PUT /api/v1/catalog/admin/schools/{school_id}/terms/{term_id}/timetable 
 
 配置按学校和学期独立持久化。创建传 revision=0，更正传当前修订号。并发更正返回 conflict；紧接成功写入的相同旧修订请求返回原结果。不存在的配置返回 not_found。
 
-作息写入、审计与 CloudEvents outbox 在同一事务提交，并通知 catalog_outbox。审计记录操作者、学校、对象和修订。作息事件通过 PendingOutbox 读取，消费成功后调用 ConfirmOutbox。sent_at 为空表示待发送，确认后保留首次确认时间。
+作息写入、审计与 CloudEvents outbox 在同一事务提交，由平台 `outbox.Queue.Enqueue` 通知 `stuhelper_outbox`。审计记录操作者、学校、对象和修订。作息事件由宿主通过 `OutboxQueue().RelayBatch` 投递并在消费成功后标记 `delivered` 与 `sent_at`。
 
 学校数据授权按当地首周周一零时切换学期。两个起始日之间的假期属于前一学期。正式暑期学期按其起始日纳入。起始日缺失或冲突导致无法判定时，认证模块保留原范围。
 

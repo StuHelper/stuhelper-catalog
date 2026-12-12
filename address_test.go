@@ -76,39 +76,39 @@ func TestAddressMigrationConcurrentTeacherReservations(t *testing.T) {
 	repo, db := database(t)
 	ctx := context.Background()
 	// Simulate a pre-migration schema with existing teachers.
-	if _, err := db.Exec("DROP TRIGGER reserve_public_address ON catalog.objects; DELETE FROM catalog.address_migration_receipt"); err != nil {
+	if _, err := db.Exec(context.Background(), "DROP TRIGGER reserve_public_address ON catalog.objects; DELETE FROM catalog.address_migration_receipt; DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums"); err != nil {
 		t.Fatal(err)
 	}
 	insert := `INSERT INTO catalog.objects(id,school_id,kind,name,department_id,category_id,nature_id,course_id,term_id,term_course_id,class_id,teacher_id,data)
  VALUES($1,'school','teacher','name','','','','','','','','',jsonb_build_object('object',jsonb_build_object('id',$1::text,'school_id','school','kind','teacher','code','staff-code')))`
-	if _, err := db.Exec(insert, "legacy"); err != nil {
+	if _, err := db.Exec(context.Background(), insert, "legacy"); err != nil {
 		t.Fatal(err)
 	}
 	if err := postgres.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	var migrated int
-	if err := db.QueryRow("SELECT teachers FROM catalog.address_migration_receipt WHERE version=1").Scan(&migrated); err != nil || migrated != 1 {
+	if err := db.QueryRow(context.Background(), "SELECT teachers FROM catalog.address_migration_receipt WHERE version=1").Scan(&migrated); err != nil || migrated != 1 {
 		t.Fatal(migrated, err)
 	}
 	var original string
-	if err := db.QueryRow("SELECT address FROM catalog.addresses WHERE object_id='legacy'").Scan(&original); err != nil {
+	if err := db.QueryRow(context.Background(), "SELECT address FROM catalog.addresses WHERE object_id='legacy'").Scan(&original); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("DELETE FROM catalog.objects WHERE id='legacy'"); err != nil {
+	if _, err := db.Exec(context.Background(), "DELETE FROM catalog.objects WHERE id='legacy'"); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	for n := range 24 {
 		wg.Go(func() {
-			if _, err := repo.DB.Exec(insert, fmt.Sprintf("teacher-%02d", n)); err != nil {
+			if _, err := repo.Pool.Exec(context.Background(), insert, fmt.Sprintf("teacher-%02d", n)); err != nil {
 				t.Error(err)
 			}
 		})
 	}
 	wg.Wait()
 	var total, unique, correct, descents int
-	err := db.QueryRow(`SELECT count(*),count(DISTINCT address),count(*) FILTER(WHERE address ~ '^teacher-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$'),count(*) FILTER(WHERE address<prev)
+	err := db.QueryRow(context.Background(), `SELECT count(*),count(DISTINCT address),count(*) FILTER(WHERE address ~ '^teacher-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$'),count(*) FILTER(WHERE address<prev)
  FROM (SELECT address,lag(address) OVER(ORDER BY object_id) prev FROM catalog.addresses) a`).Scan(&total, &unique, &correct, &descents)
 	if err != nil || total != 25 || unique != 25 || correct != 25 || descents == 0 {
 		t.Fatal(total, unique, correct, descents, err)
@@ -117,11 +117,11 @@ func TestAddressMigrationConcurrentTeacherReservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	var kept string
-	if err = db.QueryRow("SELECT address FROM catalog.addresses WHERE object_id='legacy'").Scan(&kept); err != nil || kept != original {
+	if err = db.QueryRow(context.Background(), "SELECT address FROM catalog.addresses WHERE object_id='legacy'").Scan(&kept); err != nil || kept != original {
 		t.Fatal(kept, err)
 	}
 	var hidden string
-	if err = db.QueryRow("SELECT address FROM catalog.addresses WHERE object_id='teacher-00'").Scan(&hidden); err != nil {
+	if err = db.QueryRow(context.Background(), "SELECT address FROM catalog.addresses WHERE object_id='teacher-00'").Scan(&hidden); err != nil {
 		t.Fatal(err)
 	}
 	s := &c.Service{Repo: repo, ReadAccess: &readAccess{}}
@@ -149,10 +149,11 @@ func TestLegacyNumericTeacherAddressStopsResolvingAfterUpgrade(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`ALTER TABLE catalog.addresses DROP CONSTRAINT IF EXISTS catalog_address_format;
+	if _, err := db.Exec(context.Background(), `ALTER TABLE catalog.addresses DROP CONSTRAINT IF EXISTS catalog_address_format;
  DELETE FROM catalog.addresses WHERE object_id='teacher';
  DELETE FROM catalog.address_migration_receipt WHERE version=3;
- INSERT INTO catalog.addresses(school_id,kind,address,object_id,base,current) VALUES('school','teacher','12345','teacher','',true)`); err != nil {
+ INSERT INTO catalog.addresses(school_id,kind,address,object_id,base,current) VALUES('school','teacher','12345','teacher','',true);
+ DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	if err := postgres.Migrate(ctx, db); err != nil {
@@ -177,10 +178,10 @@ func TestProjectedAddressesPublishWithCompletedSourceImport(t *testing.T) {
 	// Production grants the runtime read access to reservations, while the
 	// schema owner maintains them in the directory publication transaction.
 	var runtimeRole string
-	if err := s.Repo.(*postgres.Repository).DB.QueryRow("SELECT current_user").Scan(&runtimeRole); err != nil {
+	if err := s.Repo.(*postgres.Repository).Pool.QueryRow(context.Background(), "SELECT current_user").Scan(&runtimeRole); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("REVOKE INSERT,UPDATE,DELETE ON catalog.addresses,catalog.address_migration_receipt FROM " + runtimeRole); err != nil {
+	if _, err := db.Exec(context.Background(), "REVOKE INSERT,UPDATE,DELETE ON catalog.addresses,catalog.address_migration_receipt FROM "+runtimeRole); err != nil {
 		t.Fatal(err)
 	}
 	page := func(ctx context.Context, key, code string, revision int64) error {
@@ -325,8 +326,9 @@ func TestAddressMigrationRestoresPublishedCurrentAddress(t *testing.T) {
 	}
 	// Simulate upgrading a deployment where the source trigger already changed
 	// the current address in the reservation table before the source finished.
-	if _, err = owner.Exec(`SELECT catalog.assign_address('school','course','course','SOURCE101');
- DELETE FROM catalog.address_migration_receipt WHERE version=2`); err != nil {
+	if _, err = owner.Exec(context.Background(), `SELECT catalog.assign_address('school','course','course','SOURCE101');
+ DELETE FROM catalog.address_migration_receipt WHERE version=2;
+ DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -339,7 +341,7 @@ func TestAddressMigrationRestoresPublishedCurrentAddress(t *testing.T) {
 		}
 	}
 	var reserved string
-	if err = owner.QueryRow(`SELECT object_id FROM catalog.addresses WHERE school_id='school' AND kind='course' AND address='SOURCE101'`).Scan(&reserved); err != nil || reserved != "course" {
+	if err = owner.QueryRow(context.Background(), `SELECT object_id FROM catalog.addresses WHERE school_id='school' AND kind='course' AND address='SOURCE101'`).Scan(&reserved); err != nil || reserved != "course" {
 		t.Fatalf("migration recycled a historical reservation: %q %v", reserved, err)
 	}
 }

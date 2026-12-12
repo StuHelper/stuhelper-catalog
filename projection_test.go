@@ -2,9 +2,10 @@ package catalog_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -36,7 +37,7 @@ func serveJSONRequest(h http.Handler, method, path, idempotencyKey, body string)
 	return w.Code, w.Body.String()
 }
 
-func projectionFixture(t *testing.T) (*c.Service, c.Principal, *sql.DB, c.ProjectionReport) {
+func projectionFixture(t *testing.T) (*c.Service, c.Principal, *pgxpool.Pool, c.ProjectionReport) {
 	t.Helper()
 	repo, admin := database(t)
 	s := &c.Service{Repo: repo, SchoolDataAccess: fixtureSchoolData{}, ReadAccess: &readAccess{}, DirectoryMetrics: uiMetrics{}}
@@ -157,7 +158,7 @@ func TestDirectoryProjectionCutoffOrderingCountsAndAbsentOldCourses(t *testing.T
 		}
 	}
 	var oldRows int
-	if err := admin.QueryRow(`SELECT count(*) FROM catalog.projection_objects WHERE version=$1 AND kind='course' AND NOT visible`, report.Version).Scan(&oldRows); err != nil || oldRows != 0 {
+	if err := admin.QueryRow(context.Background(), `SELECT count(*) FROM catalog.projection_objects WHERE version=$1 AND kind='course' AND NOT visible`, report.Version).Scan(&oldRows); err != nil || oldRows != 0 {
 		t.Fatal("projection retained invisible courses", oldRows, err)
 	}
 	lookup, err := s.ReadLookup(ctx, p, []string{"old", "invalid"})
@@ -268,7 +269,7 @@ func TestReviewOfferingTermsUseCourseAndCutoff(t *testing.T) {
 func TestDirectoryProjectionRebuildFailureKeepsVersionAndRecordsReason(t *testing.T) {
 	s, p, admin, first := projectionFixture(t)
 	ctx := context.Background()
-	if _, err := admin.Exec(`CREATE FUNCTION catalog.reject_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
+	if _, err := admin.Exec(context.Background(), `CREATE FUNCTION catalog.reject_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
  CREATE TRIGGER reject_projection BEFORE INSERT ON catalog.projection_options FOR EACH ROW EXECUTE FUNCTION catalog.reject_projection()`); err != nil {
 		t.Fatal(err)
 	}
@@ -278,19 +279,19 @@ func TestDirectoryProjectionRebuildFailureKeepsVersionAndRecordsReason(t *testin
 	}
 	var version int64
 	var reason string
-	if err := admin.QueryRow(`SELECT version FROM catalog.projection_heads WHERE school_id='school'`).Scan(&version); err != nil {
+	if err := admin.QueryRow(context.Background(), `SELECT version FROM catalog.projection_heads WHERE school_id='school'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	if version != first.Version {
 		t.Fatal("failed generation published", version)
 	}
-	if err := admin.QueryRow(`SELECT reason FROM catalog.projection_failures WHERE school_id='school'`).Scan(&reason); err != nil || reason != "build_failed" {
+	if err := admin.QueryRow(context.Background(), `SELECT reason FROM catalog.projection_failures WHERE school_id='school'`).Scan(&reason); err != nil || reason != "build_failed" {
 		t.Fatal(reason, err)
 	}
 	if _, err := s.Read(ctx, p, "teacher"); err != nil {
 		t.Fatal("old version unreadable", err)
 	}
-	if _, err := admin.Exec(`DROP TRIGGER reject_projection ON catalog.projection_options`); err != nil {
+	if _, err := admin.Exec(context.Background(), `DROP TRIGGER reject_projection ON catalog.projection_options`); err != nil {
 		t.Fatal(err)
 	}
 	report, err := s.RebuildDirectory(ctx, p, "school", &policy)
@@ -365,7 +366,7 @@ func TestDirectoryProjectionConcurrentReadersAndSearchSnapshot(t *testing.T) {
 			}
 		}()
 	}
-	if _, err := admin.Exec(`CREATE FUNCTION catalog.slow_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.02); RETURN NEW; END $$;
+	if _, err := admin.Exec(context.Background(), `CREATE FUNCTION catalog.slow_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.02); RETURN NEW; END $$;
  CREATE TRIGGER slow_projection BEFORE INSERT ON catalog.projection_options FOR EACH ROW EXECUTE FUNCTION catalog.slow_projection()`); err != nil {
 		t.Fatal(err)
 	}
@@ -633,13 +634,13 @@ func TestExpiredProjectionWorkerCannotPublishOverReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer, err := db.BeginTx(ctx, nil)
+	writer, err := db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writer.Rollback()
+	defer writer.Rollback(context.Background())
 	var pid int
-	if err := writer.QueryRowContext(ctx, "SELECT pg_backend_pid() FROM pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0))").Scan(&pid); err != nil {
+	if err := writer.QueryRow(ctx, "SELECT pg_backend_pid() FROM pg_advisory_xact_lock(hashtextextended('catalog:projection-source:school',0))").Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -649,7 +650,7 @@ func TestExpiredProjectionWorkerCannotPublishOverReplacement(t *testing.T) {
 	}()
 	for {
 		var blocked bool
-		err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked)
+		err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -663,7 +664,7 @@ func TestExpiredProjectionWorkerCannotPublishOverReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Commit(); err != nil {
+	if err := writer.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err == nil {
@@ -683,7 +684,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 	s.Clock = func() time.Time { return now }
 
 	// Drain initial outbox so we observe only post-projection events.
-	if _, err := admin.Exec(`UPDATE catalog.outbox SET sent_at=now() WHERE sent_at IS NULL`); err != nil {
+	if _, err := admin.Exec(context.Background(), `UPDATE catalog.outbox_events SET status='delivered', sent_at=now() WHERE sent_at IS NULL`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -694,7 +695,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 			t.Fatal(id, err)
 		}
 	}
-	if _, err := admin.Exec(`UPDATE catalog.outbox SET sent_at=now() WHERE sent_at IS NULL`); err != nil {
+	if _, err := admin.Exec(context.Background(), `UPDATE catalog.outbox_events SET status='delivered', sent_at=now() WHERE sent_at IS NULL`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -706,7 +707,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 	if err != nil || report.Version <= first.Version {
 		t.Fatal(report, err)
 	}
-	if _, err := admin.Exec(`UPDATE catalog.outbox SET sent_at=now() WHERE sent_at IS NULL`); err != nil {
+	if _, err := admin.Exec(context.Background(), `UPDATE catalog.outbox_events SET status='delivered', sent_at=now() WHERE sent_at IS NULL`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -728,10 +729,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 	}); !errors.Is(err, interrupted) {
 		t.Fatal(err)
 	}
-	pending, err := repo.PendingOutbox(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pending := listPendingCatalogOutbox(t, repo)
 	for _, ev := range pending {
 		if ev.Type == "catalog.discovery.v1" {
 			t.Fatalf("interrupted directory import leaked discovery event: %+v", ev)
@@ -752,12 +750,12 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 		t.Fatal(err)
 	}
 	var excludedVisible int
-	if err := admin.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'type'='catalog.discovery.v1' AND data->>'subject' IN ('leak-excluded','leak-precutoff') AND (data->'data'->>'visible')::boolean`).Scan(&excludedVisible); err != nil || excludedVisible != 0 {
+	if err := admin.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE topic='catalog.discovery.v1' AND aggregate_id IN ('leak-excluded','leak-precutoff') AND (payload->'data'->>'visible')::boolean`).Scan(&excludedVisible); err != nil || excludedVisible != 0 {
 		t.Fatalf("excluded/pre-cutoff course leaked Visible=true to outbox: count=%d err=%v", excludedVisible, err)
 	}
 
 	// A-01(4): Correct on a projected school must NOT emit dual small-integer + projection-version revisions.
-	if _, err := admin.Exec(`UPDATE catalog.outbox SET sent_at=now() WHERE sent_at IS NULL`); err != nil {
+	if _, err := admin.Exec(context.Background(), `UPDATE catalog.outbox_events SET status='delivered', sent_at=now() WHERE sent_at IS NULL`); err != nil {
 		t.Fatal(err)
 	}
 	cur, err := s.AdminRead(ctx, p, "course")
@@ -768,10 +766,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 	if _, err := s.Correct(ctx, p, "course", "rename-proj", c.Correction{Revision: cur.Revision, Name: &newTitle}); err != nil {
 		t.Fatal(err)
 	}
-	pending, err = repo.PendingOutbox(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pending = listPendingCatalogOutbox(t, repo)
 	courseDiscoveryEvents := 0
 	for _, ev := range pending {
 		if ev.Type == "catalog.discovery.v1" && ev.Subject == "course" {
@@ -787,7 +782,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 
 	// A-10: Hiding course via ExcludedCourseNames and revoking official teacher marker
 	// must flip activity_buckets.visible to false and emit Visible=false activity events.
-	if _, err := admin.Exec(`UPDATE catalog.outbox SET sent_at=now() WHERE sent_at IS NULL`); err != nil {
+	if _, err := admin.Exec(context.Background(), `UPDATE catalog.outbox_events SET status='delivered', sent_at=now() WHERE sent_at IS NULL`); err != nil {
 		t.Fatal(err)
 	}
 	candidates, err := s.TeacherCandidates(ctx, p, "school", "", 500)
@@ -836,7 +831,7 @@ func TestProjectionAndTeacherMarkersIsolateDiscoveryAndActivityVisibility(t *tes
 		t.Fatal(err)
 	}
 	var unmarkedVisible int
-	if err := repo2.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'type'='catalog.discovery.v1' AND data->>'subject'='teacher5' AND (data->'data'->>'visible')::boolean`).Scan(&unmarkedVisible); err != nil || unmarkedVisible != 0 {
+	if err := repo2.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE topic='catalog.discovery.v1' AND aggregate_id='teacher5' AND (payload->'data'->>'visible')::boolean`).Scan(&unmarkedVisible); err != nil || unmarkedVisible != 0 {
 		t.Fatalf("unmarked teacher5 emitted Visible=true to outbox: %d %v", unmarkedVisible, err)
 	}
 	snapPage, err := repo2.DiscoverySnapshot(ctx, "", 100)

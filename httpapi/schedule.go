@@ -13,17 +13,17 @@ func (h Handler) scheduleRoutes(m *http.ServeMux) {
 		}
 		q := r.URL.Query()
 		if !c.ValidID(q.Get("term_id")) || q.Has("subject") || q.Has("user_id") {
-			respond(w, nil, c.ErrInput)
+			respond(w, r, nil, c.ErrInput)
 			return
 		}
 		n, e := limit(r)
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		includeOrder, e := boolQuery(r, "include_term_order")
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		v, e := h.Service.MySchedule(r.Context(), p, q.Get("term_id"), q.Get("after"), n)
@@ -32,7 +32,7 @@ func (h Handler) scheduleRoutes(m *http.ServeMux) {
 				v.Items[i].Enrollment.TermOrderKey = nil
 			}
 		}
-		respond(w, v, e)
+		respond(w, r, v, e)
 	})
 	m.HandleFunc("GET /api/v1/catalog/me/schedule/calendar", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -40,12 +40,12 @@ func (h Handler) scheduleRoutes(m *http.ServeMux) {
 			return
 		}
 		if r.URL.Query().Has("subject") || r.URL.Query().Has("user_id") {
-			respond(w, nil, c.ErrInput)
+			respond(w, r, nil, c.ErrInput)
 			return
 		}
 		v, e := h.Service.MyCalendar(r.Context(), p, r.URL.Query().Get("term_id"))
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
@@ -59,7 +59,7 @@ func (h Handler) scheduleRoutes(m *http.ServeMux) {
 			return
 		}
 		v, e := h.Service.GetTimetable(r.Context(), p, r.PathValue("school_id"), r.PathValue("term_id"))
-		respond(w, v, e)
+		respondPrivate(w, r, v, e)
 	})
 	m.HandleFunc("PUT "+path, func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -68,14 +68,14 @@ func (h Handler) scheduleRoutes(m *http.ServeMux) {
 		}
 		var in c.Timetable
 		if e := decode(w, r, &in); e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		if in.SchoolID != r.PathValue("school_id") || in.TermID != r.PathValue("term_id") {
-			respond(w, nil, c.ErrInput)
+			respond(w, r, nil, c.ErrInput)
 			return
 		}
 		v, e := h.Service.PutTimetable(r.Context(), p, in)
-		respond(w, v, e)
+		respond(w, r, v, e)
 	})
 }

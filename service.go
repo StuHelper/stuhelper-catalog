@@ -11,8 +11,12 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/StuHelper/stuhelper-platform/cache"
+	"github.com/StuHelper/stuhelper-platform/policy"
 )
 
 type Service struct {
@@ -32,8 +36,12 @@ type Service struct {
 	AsyncMaintenanceRebuild       bool
 	viewStats                     viewCounters
 	ReadAccess                    ContentAccess
+	Policies                      *policy.Store
 	Repo                          Repository
 	Clock                         func() time.Time
+	filterCacheOnce               sync.Once
+	filterCache                   *cache.ReadThroughCache[string, filterOptionsCacheEntry]
+	readPayloadCache              *cache.ReadThroughCache[string, cachedReadPayload]
 }
 
 func (s *Service) now() time.Time {
@@ -309,6 +317,13 @@ func (s *Service) importPage(ctx context.Context, p Principal, key string, in Im
 	withoutToken.PreviewToken = ""
 	h := digest(withoutToken)
 	rk := digest([]string{p.Subject, "import", in.SchoolID, key})
+	if s.Policies != nil {
+		year, season, orderKey, pErr := s.StartTermCutoff(ctx, in.SchoolID)
+		if pErr != nil {
+			return out, pErr
+		}
+		ctx = WithFirstTermCutoff(ctx, year, season, orderKey)
+	}
 	err := s.Repo.Transaction(ctx, func(t Transaction) error {
 		if e := t.Lock(in.SchoolID); e != nil {
 			return e

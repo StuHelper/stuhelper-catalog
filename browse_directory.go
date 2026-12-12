@@ -157,6 +157,11 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 		return out, err
 	}
 	q.SchoolID = school
+	_, _, floor, err := s.StartTermCutoff(ctx, school)
+	if err != nil {
+		return out, err
+	}
+	ctx = WithFirstTermOrderKey(ctx, floor)
 	q.Query = strings.TrimSpace(q.Query)
 	if q.Sort == "" {
 		q.Sort = "hot"
@@ -285,6 +290,9 @@ func (s *Service) ReadDirectory(ctx context.Context, p Principal, q DirectoryQue
 	}
 	for _, row := range result.Rows {
 		out.Items = append(out.Items, row.Item)
+	}
+	if result.Version > 0 {
+		out.GeneratedAt = time.UnixMilli(result.Version).UTC()
 	}
 	out.Total, out.FacetTotal, out.CategoryFacets, out.DepartmentFacets, out.NatureFacets = result.Total, result.FacetTotal, result.CategoryFacets, result.DepartmentFacets, result.NatureFacets
 	return out, nil

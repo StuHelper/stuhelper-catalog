@@ -62,7 +62,7 @@ func TestDirectoryProjectionCompletedAndExpiredImportsRejectFurtherPages(t *test
 			_, err := s.RunDirectoryImport(ctx, p, "school", "batch", func(call context.Context) error {
 				retired = context.WithoutCancel(call)
 				if expired {
-					if _, err := admin.Exec(`UPDATE catalog.projection_imports SET deadline=now()-interval '1 second' WHERE school_id='school'`); err != nil {
+					if _, err := admin.Exec(context.Background(), `UPDATE catalog.projection_imports SET deadline=now()-interval '1 second' WHERE school_id='school'`); err != nil {
 						return err
 					}
 					if err := write(); !errors.Is(err, c.ErrConflict) {

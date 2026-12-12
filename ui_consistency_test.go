@@ -56,7 +56,7 @@ func TestUIDirectoryCacheInvalidatesMetadataAndTeacherMarkers(t *testing.T) {
 	if err != nil || v.Total != 2 {
 		t.Fatal(v, err)
 	}
-	if _, err := repo.DB.Exec(`UPDATE catalog.teacher_directory SET teaching=false WHERE teacher_id='teacher'`); err != nil {
+	if _, err := repo.Pool.Exec(context.Background(), `UPDATE catalog.teacher_directory SET teaching=false WHERE teacher_id='teacher'`); err != nil {
 		t.Fatal(err)
 	}
 	v, err = s.ReadDirectory(ctx, p, q)
@@ -250,7 +250,7 @@ func TestUINextClassDayIsolatesHistoricalTermsUnscheduledCoursesAndTeachers(t *t
 	if _, err := s.RefreshTeachingDirectory(ctx, admin, "school"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.DB.Exec(`DELETE FROM catalog.teacher_directory WHERE teacher_id='ext-teacher'`); err != nil {
+	if _, err := repo.Pool.Exec(context.Background(), `DELETE FROM catalog.teacher_directory WHERE teacher_id='ext-teacher'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -326,7 +326,7 @@ func TestUIViewTokensAreDailyAndOldKeysExpire(t *testing.T) {
 		t.Fatal(err)
 	}
 	var unique int
-	if err := repo.DB.QueryRow(`SELECT count(DISTINCT digest) FROM catalog.view_dedup`).Scan(&unique); err != nil || unique != 2 {
+	if err := repo.Pool.QueryRow(context.Background(), `SELECT count(DISTINCT digest) FROM catalog.view_dedup`).Scan(&unique); err != nil || unique != 2 {
 		t.Fatal("token links two days", unique, err)
 	}
 	removed, err := s.PruneViewKeys(ctx, 1000)
@@ -341,7 +341,7 @@ func TestUIViewTokensAreDailyAndOldKeysExpire(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := repo.DB.QueryRow(`SELECT count(*) FROM catalog.view_dedup`).Scan(&count); err != nil || count != 1 {
+	if err := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.view_dedup`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("old token retention", count, err)
 	}
 }
@@ -438,7 +438,7 @@ func TestUIDirectoryTeacherAliasAndPinnedDefaultCache(t *testing.T) {
 
 		// Delete prebuilt selection rows without changing projection_heads.version.
 		// If default unfiltered selections stayed pinned in memory, both reads still succeed.
-		if _, err := adminDB.ExecContext(ctx, `DELETE FROM catalog.projection_selections`); err != nil {
+		if _, err := adminDB.Exec(ctx, `DELETE FROM catalog.projection_selections`); err != nil {
 			t.Fatal(err)
 		}
 		coursesAfter, err := s.ReadDirectory(ctx, student, c.DirectoryQuery{Filter: c.Filter{Kind: "course", Limit: 20}, Sort: "name"})

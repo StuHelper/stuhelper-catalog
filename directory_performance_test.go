@@ -51,15 +51,13 @@ func TestDirectoryTeacherSkewedAssignmentScale(t *testing.T) {
 	// assignments. Concentrate the same number of edges on fewer active targets,
 	// so the planner cannot rely on the uniform baseline's selectivity.
 	seed := strings.NewReplacer("((n-1)%21206+1)", "((n-1)%3000+1)", "(n-1)/21206", "(n-1)/3000", "((n-1)%22964+1)", "(((n-1)%133384)%56653%3000+1+((n-1)/133384)*3000)").Replace(directoryScaleSeed)
-	if _, err := migration.Exec(seed); err != nil {
+	if _, err := migration.Exec(context.Background(), seed); err != nil {
 		t.Fatal(err)
 	}
 	if err := postgres.Migrate(context.Background(), migration); err != nil {
 		t.Fatal(err)
 	}
-	if err := migration.Close(); err != nil {
-		t.Fatal(err)
-	}
+	migration.Close()
 	s := &c.Service{Repo: repo}
 	for _, f := range []c.Filter{
 		{Kind: "course", SchoolID: "school-000001", TeacherID: "teacher-000003", Limit: 20},
@@ -79,10 +77,10 @@ func TestDirectoryTeacherSkewedAssignmentScale(t *testing.T) {
 func TestDirectoryFilterProductionScale(t *testing.T) {
 	repo, migration := database(t)
 	// Exercise upgrading an existing production-sized table, not only new DDL.
-	if _, err := migration.Exec(`DROP INDEX catalog.catalog_department_filter, catalog.catalog_category_filter, catalog.catalog_nature_filter, catalog.catalog_name_tokens, catalog.catalog_course_name_tokens, catalog.catalog_teacher_name_tokens, catalog.catalog_offering_course_lookup, catalog.catalog_class_offering_lookup, catalog.catalog_class_directory_lookup, catalog.catalog_offering_directory_lookup; DROP FUNCTION catalog.search_tokens(jsonb)`); err != nil {
+	if _, err := migration.Exec(context.Background(), `DROP INDEX catalog.catalog_department_filter, catalog.catalog_category_filter, catalog.catalog_nature_filter, catalog.catalog_name_tokens, catalog.catalog_course_name_tokens, catalog.catalog_teacher_name_tokens, catalog.catalog_offering_course_lookup, catalog.catalog_class_offering_lookup, catalog.catalog_class_directory_lookup, catalog.catalog_offering_directory_lookup; DROP FUNCTION catalog.search_tokens(jsonb); DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migration.Exec(directoryScaleSeed); err != nil {
+	if _, err := migration.Exec(context.Background(), directoryScaleSeed); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
@@ -94,16 +92,13 @@ func TestDirectoryFilterProductionScale(t *testing.T) {
 		t.Fatal("migration replay", err)
 	}
 	var objects, history int
-	if err := migration.QueryRow(`SELECT (SELECT count(*) FROM catalog.objects),(SELECT count(*) FROM catalog.history)`).Scan(&objects, &history); err != nil || objects != 557205 || history != 557205 {
+	if err := migration.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM catalog.objects),(SELECT count(*) FROM catalog.history)`).Scan(&objects, &history); err != nil || objects != 557205 || history != 557205 {
 		t.Fatal("migration changed business rows", objects, history, err)
 	}
 	// Deployment migrations run in a separate command that exits before serving
 	// traffic. Close its analysis session before measuring the runtime pool.
-	if err := migration.Close(); err != nil {
-		t.Fatal(err)
-	}
-	repo.DB.SetMaxOpenConns(3)
-	repo.DB.SetMaxIdleConns(3)
+	migration.Close()
+	limitPoolConns(t, repo, 3)
 	s := &c.Service{Repo: repo}
 	ctx := context.Background()
 	for _, kind := range []string{"course", "teacher"} {
@@ -209,7 +204,7 @@ func TestDirectorySearchLiteralUnicodeAliasesAndMigration(t *testing.T) {
 		}
 	}
 	// Runtime identity can use the index function but cannot execute the migration.
-	db := s.Repo.(*postgres.Repository).DB
+	db := s.Repo.(*postgres.Repository).Pool
 	if err := postgres.Migrate(ctx, db); err == nil {
 		t.Fatal("runtime executed migration")
 	}
@@ -290,8 +285,8 @@ func TestDirectoryBroadCategoryPrefixFallbackKeepsCursor(t *testing.T) {
 	// More than 4096 matching classes select the prefix path, while unrelated
 	// courses fill all 512 positions before either matching course. The complete
 	// fallback must preserve matches, ordering and the caller's page cursor.
-	db := s.Repo.(*postgres.Repository).DB
-	_, err := db.Exec(`WITH extra(kind,n) AS (
+	db := s.Repo.(*postgres.Repository).Pool
+	_, err := db.Exec(context.Background(), `WITH extra(kind,n) AS (
  SELECT 'course',n FROM generate_series(1,600) n UNION ALL SELECT 'class',n FROM generate_series(1,4500) n
  ), rows AS (
  SELECT kind,CASE WHEN kind='course' THEN 'a-prefix-' ELSE 'prefix-class-' END||lpad(n::text,5,'0') AS id,
@@ -320,27 +315,28 @@ func TestDirectoryListPoolDeadlineReturnsUnavailable(t *testing.T) {
 	if _, err := s.Import(context.Background(), p, "pool-seed", in); err != nil {
 		t.Fatal(err)
 	}
-	db := s.Repo.(*postgres.Repository).DB
-	db.SetMaxOpenConns(1)
-	held, err := db.Conn(context.Background())
+	db := limitPoolConns(t, s.Repo.(*postgres.Repository), 1)
+	held, err := db.Acquire(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer held.Close()
+	released := false
+	defer func() {
+		if !released {
+			held.Release()
+		}
+	}()
 	h := httpapi.Handler{Service: s, Authenticate: func(*http.Request) (c.Principal, error) { return c.Principal{Subject: "issuer:student"}, nil }}.Routes()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/catalog/objects?kind=course&limit=20", nil).WithContext(ctx))
-	if rr.Code != 503 || rr.Body.String() != "{\"code\":\"unavailable\"}\n" {
-		t.Fatalf("pool deadline response changed: %d %s", rr.Code, rr.Body.String())
-	}
-	if db.Stats().WaitCount == 0 {
+	assertCatalogProblem(t, rr, 503, "unavailable")
+	if db.Stat().EmptyAcquireCount() == 0 && db.Stat().CanceledAcquireCount() == 0 {
 		t.Fatal("test did not reach the pool queue")
 	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
+	held.Release()
+	released = true
 	page, err := s.List(context.Background(), c.Filter{Kind: "course", Limit: 20})
 	if err != nil || len(page.Items) != 1 {
 		t.Fatal("canceled wait damaged subsequent queries", err)
@@ -371,5 +367,17 @@ func TestDirectorySearchPrefixFallsBackWithoutLosingPagination(t *testing.T) {
 	frequent, err := s.List(ctx, c.Filter{Kind: "course", Query: "filler", Limit: 20})
 	if err != nil || len(frequent.Items) != 20 || frequent.Items[0].ID != "prefix-019" || frequent.Next != "prefix-038" {
 		t.Fatalf("prefix changed ordering: %+v %v", frequent, err)
+	}
+}
+
+func assertCatalogProblem(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	var failure map[string]any
+	id := w.Header().Get("X-Request-ID")
+	if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != status || len(failure) != 5 ||
+		failure["code"] != code || failure["status"] != float64(status) || failure["type"] != "about:blank" ||
+		failure["title"] != http.StatusText(status) || id == "" || failure["request_id"] != id ||
+		w.Header().Get("Content-Type") != "application/problem+json" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("ETag") != "" {
+		t.Fatalf("unexpected error fields or disclosed data, status %d, code %s", w.Code, code)
 	}
 }

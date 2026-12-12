@@ -18,7 +18,7 @@ func (h Handler) redirectTeacherImage(w http.ResponseWriter, r *http.Request, p 
 		if errors.As(err, &limited) {
 			w.Header().Set("Retry-After", strconv.Itoa(limited.RetryAfter))
 		}
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	w.Header().Set("Location", location)
@@ -30,7 +30,7 @@ func writeTeacherHomepagePhoto(w http.ResponseWriter, r *http.Request, photo cat
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if (photo.MediaType != "image/jpeg" && photo.MediaType != "image/png") ||
 		len(photo.Bytes) == 0 || len(photo.Bytes) > catalog.TeacherHomepageMaxPhotoBytes {
-		respond(w, nil, catalog.ErrUnavailable)
+		respond(w, r, nil, catalog.ErrUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", photo.MediaType)
@@ -50,7 +50,7 @@ func (h Handler) teacherHomepageRequestPhoto(w http.ResponseWriter, r *http.Requ
 	if h.ImageRedirect != nil {
 		key, err := h.Service.TeacherRequestPhotoForDelivery(r.Context(), p, r.PathValue("school_id"), r.PathValue("request_id"))
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, r, nil, err)
 			return
 		}
 		h.redirectTeacherImage(w, r, p, key)
@@ -58,7 +58,7 @@ func (h Handler) teacherHomepageRequestPhoto(w http.ResponseWriter, r *http.Requ
 	}
 	photo, err := h.Service.ReadTeacherHomepageRequestPhoto(r.Context(), p, r.PathValue("school_id"), r.PathValue("request_id"))
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	writeTeacherHomepagePhoto(w, r, photo)
@@ -72,7 +72,7 @@ func (h Handler) teacherDirectoryAvatar(w http.ResponseWriter, r *http.Request) 
 	}
 	thumb, key, err := h.Service.ReadTeacherAvatar(r.Context(), p, r.PathValue("id"), r.PathValue("photo_id"), h.ImageRedirect == nil)
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	if h.ImageRedirect != nil {

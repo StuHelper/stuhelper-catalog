@@ -62,7 +62,7 @@ func (h Handler) readTeacherHomepage(w http.ResponseWriter, r *http.Request) {
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(query) > 1 || len(query) == 1 && (len(query["reveal_contacts"]) != 1 || query.Get("reveal_contacts") != "true" && query.Get("reveal_contacts") != "false") {
-		respond(w, nil, catalog.ErrInput)
+		respond(w, r, nil, catalog.ErrInput)
 		return
 	}
 	read := h.Service.ReadTeacherHomepage
@@ -70,7 +70,7 @@ func (h Handler) readTeacherHomepage(w http.ResponseWriter, r *http.Request) {
 		read = h.Service.ReadTeacherHomepageWithContacts
 	}
 	view, err := read(r.Context(), p, r.PathValue("id"))
-	respond(w, view, err)
+	respond(w, r, view, err)
 }
 
 func (h Handler) readTeacherHomepageControls(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +80,7 @@ func (h Handler) readTeacherHomepageControls(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	view, err := h.Service.ReadTeacherHomepageControls(r.Context(), p, r.PathValue("school_id"), r.PathValue("teacher_id"))
-	respond(w, view, err)
+	respond(w, r, view, err)
 }
 
 func (h Handler) setTeacherHomepageControls(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +98,7 @@ func (h Handler) setTeacherHomepageControls(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if body.Rules == nil || len(body.Rules) > 256 {
-		respond(w, nil, catalog.ErrInput)
+		respond(w, r, nil, catalog.ErrInput)
 		return
 	}
 	in := catalog.TeacherHomepageControlsInput{
@@ -108,23 +108,22 @@ func (h Handler) setTeacherHomepageControls(w http.ResponseWriter, r *http.Reque
 	for _, raw := range body.Rules {
 		rule, err := raw.decode()
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, r, nil, err)
 			return
 		}
 		in.Rules = append(in.Rules, rule)
 	}
 	result, err := h.Service.SetTeacherHomepageControls(r.Context(), p, r.PathValue("school_id"), r.PathValue("teacher_id"), r.Header.Get("Idempotency-Key"), in)
-	respond(w, result, err)
+	respond(w, r, result, err)
 }
 
 func (h Handler) readTeacherHomepageAllowlist(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
 	p, ok := h.principal(w, r)
 	if !ok {
 		return
 	}
 	result, err := h.Service.ReadTeacherHomepageAllowlist(r.Context(), p, r.PathValue("school_id"))
-	respond(w, result, err)
+	respondPrivate(w, r, result, err)
 }
 
 func (h Handler) setTeacherHomepageAllowlist(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +137,7 @@ func (h Handler) setTeacherHomepageAllowlist(w http.ResponseWriter, r *http.Requ
 		Fields           []teacherHomepageSelectorInput `json:"fields"`
 	}
 	if err := decode(w, r, &body); err != nil || body.Fields == nil || len(body.Fields) > 256 {
-		respond(w, nil, catalog.ErrInput)
+		respond(w, r, nil, catalog.ErrInput)
 		return
 	}
 	in := catalog.TeacherHomepageAllowlistInput{
@@ -148,21 +147,20 @@ func (h Handler) setTeacherHomepageAllowlist(w http.ResponseWriter, r *http.Requ
 	for _, raw := range body.Fields {
 		field, err := raw.decode()
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, r, nil, err)
 			return
 		}
 		in.Fields = append(in.Fields, field)
 	}
 	result, err := h.Service.SetTeacherHomepageAllowlist(r.Context(), p, r.PathValue("school_id"), r.Header.Get("Idempotency-Key"), in)
-	respond(w, result, err)
+	respond(w, r, result, err)
 }
 
 func (h Handler) readTeacherHomepageCounts(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
 	p, ok := h.principal(w, r)
 	if !ok {
 		return
 	}
 	result, err := h.Service.ReadTeacherHomepageCounts(r.Context(), p, r.PathValue("school_id"))
-	respond(w, result, err)
+	respondPrivate(w, r, result, err)
 }

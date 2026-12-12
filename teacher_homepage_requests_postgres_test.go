@@ -16,6 +16,7 @@ import (
 	"time"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres"
 )
 
 const (
@@ -276,13 +277,9 @@ func TestTeacherHomepageRequestsPostgresDecisionAndOutboxAtomicity(t *testing.T)
 	const body = `{"action":"approve","expected_revision":1,"expected_homepage_revision":0}`
 	const key = "durable-resolution"
 
-	ctx := context.Background()
 	outbox := func() []c.Envelope {
 		t.Helper()
-		events, err := s.Repo.(c.OutboxReader).PendingOutbox(ctx, 100, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		events := listPendingCatalogOutbox(t, s.Repo.(*postgres.Repository))
 		var results []c.Envelope
 		for _, event := range events {
 			if event.Type == homepageResolveAction {
@@ -334,8 +331,8 @@ func TestTeacherHomepageRequestsPostgresDecisionAndOutboxAtomicity(t *testing.T)
 	if repeated := outbox(); len(repeated) != 1 || repeated[0].ID != events[0].ID {
 		t.Fatalf("an unconfirmed event was lost or changed on retry: %+v", repeated)
 	}
-	if err := s.Repo.(c.OutboxReader).ConfirmOutbox(ctx, events[0].ID); err != nil {
-		t.Fatal(err)
+	if relayed := relayCatalogOutbox(t, s.Repo.(*postgres.Repository), 100); len(relayed) == 0 {
+		t.Fatal("failed to relay notification")
 	}
 	homepageCall(t, h, http.MethodPut, decision, homepageAdmin, key, body, http.StatusOK)
 	if len(outbox()) != 0 {

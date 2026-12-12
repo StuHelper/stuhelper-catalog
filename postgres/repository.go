@@ -3,8 +3,6 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -13,76 +11,131 @@ import (
 	"time"
 
 	catalog "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/StuHelper/stuhelper-platform/outbox"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-//go:embed schema.sql
-var baseSchema string
-
-//go:embed course_search.sql
-var courseSearchSchema string
-
-//go:embed activity_calendar.sql
-var activityCalendarSchema string
-
-//go:embed teacher_homepage_requests.sql
-var teacherHomepageRequestSchema string
-
-//go:embed department_order.sql
-var departmentOrderSchema string
-
-//go:embed configured_projection.sql
-var configuredProjectionSchema string
-
-//go:embed addresses.sql
-var addressSchema string
-
-//go:embed discovery_teachers.sql
-var discoveryTeachersSchema string
-
-//go:embed issued_references.sql
-var issuedReferenceSchema string
-
-var Schema = baseSchema + "\n" + courseSearchSchema + "\n" + activityCalendarSchema + "\n" + teacherHomepageRequestSchema + "\n" + portraitExclusionSchema + "\n" + departmentOrderSchema + "\n" + configuredProjectionSchema + "\n" + addressSchema + "\n" + discoveryTeachersSchema + "\n" + issuedReferenceSchema
 
 type Repository struct {
 	// TeacherImageStorage overrides byte storage; nil uses the existing PostgreSQL rows.
 	TeacherImageStorage catalog.TeacherImageStorage
-	DB                  *sql.DB
+	Pool                *pgxpool.Pool
 	// Enable in product composition. Maintenance candidate enumeration has its
 	// own authorized port and does not disable this public read filter.
 	RequireTeacherDirectory    bool
 	RequireDirectoryProjection bool
 	directoryOnce              sync.Once
 	directoryData              *directoryCache
+	outboxOnce                 sync.Once
+	outboxQ                    *outbox.Queue
 }
+
+func (r *Repository) outboxQueue() *outbox.Queue {
+	r.outboxOnce.Do(func() {
+		q, err := outbox.New("catalog")
+		if err == nil {
+			r.outboxQ = q
+		}
+	})
+	return r.outboxQ
+}
+
+// OutboxQueue returns the shared platform outbox queue for the catalog schema.
+func (r *Repository) OutboxQueue() *outbox.Queue {
+	return r.outboxQueue()
+}
+
+// FilterOptionsVersion returns a lightweight revision token for the filter-options L3 cache.
+func (r *Repository) FilterOptionsVersion(ctx context.Context, _, school string) (string, error) {
+	v, err := db.New(r.Pool).GetFilterOptionsVersion(ctx, school)
+	if err != nil {
+		return "", safe(err)
+	}
+	return v, nil
+}
+
 type transaction struct {
-	imageRegistryDB         *sql.DB
-	teacherImageStorage     catalog.TeacherImageStorage
-	projectionRead          bool
-	repoDirectoryProjection bool
-	projectionSchools       map[string]bool
-	projectionManagedCache  map[string]bool
-	projectionAttempt       string
-	directoryData           *directoryCache
-	requireTeacherDirectory bool
-	repoTeacherDirectory    bool
-	pendingTeachers         map[string]bool
-	pendingTeacherSchools   map[string]bool
-	teachingTime            time.Time
-	mutationTime            time.Time
-	bodyImageQuotaExceeded  bool
-	tx                      *sql.Tx
-	ctx                     context.Context
-	objects                 map[string]catalog.Record
+	repo                      *Repository
+	imageRegistryPool         *pgxpool.Pool
+	teacherImageStorage       catalog.TeacherImageStorage
+	projectionRead            bool
+	repoDirectoryProjection   bool
+	projectionSchools         map[string]bool
+	projectionManagedCache    map[string]bool
+	projectionAttempt         string
+	projectionCutoffExplicit  bool
+	projectionEffectiveCutoff int
+	directoryData             *directoryCache
+	requireTeacherDirectory   bool
+	repoTeacherDirectory      bool
+	pendingTeachers           map[string]bool
+	pendingTeacherSchools     map[string]bool
+	teachingTime              time.Time
+	mutationTime              time.Time
+	bodyImageQuotaExceeded    bool
+	tx                        pgx.Tx
+	q                         *db.Queries
+	ctx                       context.Context
+	objects                   map[string]catalog.Record
+}
+
+func ts(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+}
+
+func tsPtr(t *time.Time) pgtype.Timestamptz {
+	if t == nil || t.IsZero() {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+}
+
+func pgDate(t time.Time) pgtype.Date {
+	return pgtype.Date{Time: time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC), Valid: true}
+}
+
+func encodeJSON(v any) ([]byte, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, catalog.ErrInput
+	}
+	return b, nil
+}
+
+func decodeOne[T any](raw []byte, err error) (T, error) {
+	var v T
+	if err != nil {
+		return v, safe(err)
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return v, catalog.ErrUnavailable
+	}
+	return v, nil
+}
+
+func decodeMany[T any](rows [][]byte, err error) ([]T, error) {
+	if err != nil {
+		return nil, safe(err)
+	}
+	out := make([]T, 0, len(rows))
+	for _, b := range rows {
+		var v T
+		if json.Unmarshal(b, &v) != nil {
+			return nil, catalog.ErrUnavailable
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 func safe(e error) error {
 	if e == nil {
 		return nil
 	}
-	if errors.Is(e, sql.ErrNoRows) {
+	if errors.Is(e, pgx.ErrNoRows) {
 		return catalog.ErrNotFound
 	}
 	if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
@@ -105,19 +158,20 @@ func safe(e error) error {
 	}
 	return catalog.ErrUnavailable
 }
+
 func (r *Repository) Transaction(ctx context.Context, run func(catalog.Transaction) error) error {
-	return r.transaction(ctx, nil, run)
+	return r.transaction(ctx, pgx.TxOptions{}, run)
 }
 
 func (r *Repository) ReadSnapshot(ctx context.Context, run func(catalog.Transaction) error) error {
-	return r.transaction(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, run)
+	return r.transaction(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, run)
 }
 
-func (r *Repository) transaction(ctx context.Context, opts *sql.TxOptions, run func(catalog.Transaction) error) error {
+func (r *Repository) transaction(ctx context.Context, opts pgx.TxOptions, run func(catalog.Transaction) error) error {
 	start := time.Now()
-	tx, e := r.DB.BeginTx(ctx, opts)
+	tx, e := r.Pool.BeginTx(ctx, opts)
 	if e != nil || time.Since(start) >= 300*time.Millisecond {
-		stats := r.DB.Stats()
+		stats := r.Pool.Stat()
 		reason := "slow"
 		if errors.Is(e, context.DeadlineExceeded) {
 			reason = "deadline_exceeded"
@@ -126,16 +180,18 @@ func (r *Repository) transaction(ctx context.Context, opts *sql.TxOptions, run f
 		} else if e != nil {
 			reason = "database_unavailable"
 		}
-		slog.WarnContext(ctx, "catalog database transaction begin", "reason", reason, "duration_ms", time.Since(start).Milliseconds(), "pool_in_use", stats.InUse, "pool_max_open", stats.MaxOpenConnections, "pool_wait_count", stats.WaitCount)
+		slog.WarnContext(ctx, "catalog database transaction begin", "reason", reason, "duration_ms", time.Since(start).Milliseconds(), "pool_in_use", stats.AcquiredConns(), "pool_max_open", stats.MaxConns(), "pool_wait_count", stats.EmptyAcquireCount())
 	}
 	if e != nil {
 		return safe(e)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback(ctx) }()
 	t := &transaction{
-		imageRegistryDB:         r.DB,
+		repo:                    r,
+		imageRegistryPool:       r.Pool,
 		teacherImageStorage:     r.TeacherImageStorage,
 		tx:                      tx,
+		q:                       db.New(tx),
 		ctx:                     ctx,
 		objects:                 map[string]catalog.Record{},
 		requireTeacherDirectory: r.RequireTeacherDirectory && !catalog.TeacherMaintenanceRead(ctx),
@@ -146,7 +202,7 @@ func (r *Repository) transaction(ctx context.Context, opts *sql.TxOptions, run f
 	}
 	if e = run(t); e != nil {
 		if t.projectionAttempt != "" {
-			_ = tx.Rollback()
+			_ = tx.Rollback(ctx)
 			r.recordProjectionFailure(t.projectionAttempt, e)
 		}
 		return e
@@ -155,65 +211,31 @@ func (r *Repository) transaction(ctx context.Context, opts *sql.TxOptions, run f
 		return e
 	}
 	if e = t.flushProjection(); e != nil {
-		_ = tx.Rollback()
+		_ = tx.Rollback(ctx)
 		r.recordProjectionFailure(t.projectionAttempt, e)
 		return e
 	}
-	e = tx.Commit()
+	e = tx.Commit(ctx)
 	if e != nil && t.projectionAttempt != "" {
 		r.recordProjectionFailure(t.projectionAttempt, e)
 	}
 	return safe(e)
 }
+
 func (t *transaction) Lock(key string) error {
-	_, e := t.tx.ExecContext(t.ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "catalog:"+key)
+	e := t.q.AdvisoryLock(t.ctx, "catalog:"+key)
 	if e == nil {
 		clear(t.objects)
 	}
 	return safe(e)
 }
-func read[T any](t *transaction, q string, args ...any) (T, error) {
-	var v T
-	var b []byte
-	if e := t.tx.QueryRowContext(t.ctx, q, args...).Scan(&b); e != nil {
-		return v, safe(e)
-	}
-	if json.Unmarshal(b, &v) != nil {
-		return v, catalog.ErrUnavailable
-	}
-	return v, nil
-}
-func list[T any](t *transaction, q string, args ...any) ([]T, error) {
-	rows, e := t.tx.QueryContext(t.ctx, q, args...)
-	if e != nil {
-		return nil, safe(e)
-	}
-	defer rows.Close()
-	out := []T{}
-	for rows.Next() {
-		var b []byte
-		var v T
-		if rows.Scan(&b) != nil || json.Unmarshal(b, &v) != nil {
-			return nil, catalog.ErrUnavailable
-		}
-		out = append(out, v)
-	}
-	return out, safe(rows.Err())
-}
-func (t *transaction) save(q string, v any, args ...any) error {
-	b, e := json.Marshal(v)
-	if e != nil {
-		return catalog.ErrInput
-	}
-	args = append(args, string(b))
-	_, e = t.tx.ExecContext(t.ctx, q, args...)
-	return safe(e)
-}
+
 func (t *transaction) Object(id string) (catalog.Record, error) {
 	if r, ok := t.objects[id]; ok {
 		return r, nil
 	}
-	r, err := read[catalog.Record](t, `SELECT data FROM catalog.objects WHERE id=$1`, id)
+	raw, err := t.q.GetObject(t.ctx, id)
+	r, err := decodeOne[catalog.Record](raw, err)
 	if err == nil && len(t.objects) < 10000 {
 		if t.objects == nil {
 			t.objects = map[string]catalog.Record{}
@@ -222,6 +244,7 @@ func (t *transaction) Object(id string) (catalog.Record, error) {
 	}
 	return r, err
 }
+
 func (t *transaction) SaveObject(r catalog.Record) error {
 	o := r.Object
 	if o.TeacherHomepage != nil || r.Imported.TeacherHomepage != nil {
@@ -253,11 +276,29 @@ func (t *transaction) SaveObject(r catalog.Record) error {
 			t.teachingTime = o.UpdatedAt
 		}
 	}
-	if e := t.save(`INSERT INTO catalog.history(id,revision,data) VALUES($1,$2,$3)`, r, o.ID, o.Revision); e != nil {
-		return e
+	raw, err := encodeJSON(r)
+	if err != nil {
+		return err
 	}
-	if e := t.save(`INSERT INTO catalog.objects(id,school_id,kind,name,department_id,category_id,nature_id,course_id,term_id,term_course_id,class_id,teacher_id,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO UPDATE SET name=excluded.name,department_id=excluded.department_id,category_id=excluded.category_id,nature_id=excluded.nature_id,course_id=excluded.course_id,term_id=excluded.term_id,term_course_id=excluded.term_course_id,class_id=excluded.class_id,teacher_id=excluded.teacher_id,data=excluded.data`, r, o.ID, o.SchoolID, o.Kind, o.Name, o.DepartmentID, o.CategoryID, o.NatureID, o.CourseID, o.TermID, o.TermCourseID, o.ClassID, o.TeacherID); e != nil {
-		return e
+	if e := t.q.InsertHistory(t.ctx, db.InsertHistoryParams{ID: o.ID, Revision: o.Revision, Data: raw}); e != nil {
+		return safe(e)
+	}
+	if e := t.q.UpsertObject(t.ctx, db.UpsertObjectParams{
+		ID:           o.ID,
+		SchoolID:     o.SchoolID,
+		Kind:         o.Kind,
+		Name:         o.Name,
+		DepartmentID: o.DepartmentID,
+		CategoryID:   o.CategoryID,
+		NatureID:     o.NatureID,
+		CourseID:     o.CourseID,
+		TermID:       o.TermID,
+		TermCourseID: o.TermCourseID,
+		ClassID:      o.ClassID,
+		TeacherID:    o.TeacherID,
+		Data:         raw,
+	}); e != nil {
+		return safe(e)
 	}
 	teacherHistory := t.repoTeacherDirectory && o.Kind == "teacher"
 	if !teacherHistory {
@@ -286,8 +327,7 @@ func (t *transaction) SaveObject(r catalog.Record) error {
 }
 
 func (t *transaction) AdvanceSourceRevision(id string, revision int64) error {
-	_, err := t.tx.ExecContext(t.ctx, `UPDATE catalog.objects SET data=jsonb_set(data,'{source_revision}',to_jsonb($2::bigint)) WHERE id=$1`, id, revision)
-	if err != nil {
+	if err := t.q.AdvanceSourceRevision(t.ctx, db.AdvanceSourceRevisionParams{ID: id, Column2: revision}); err != nil {
 		return safe(err)
 	}
 	if record, ok := t.objects[id]; ok {
@@ -298,21 +338,25 @@ func (t *transaction) AdvanceSourceRevision(id string, revision int64) error {
 }
 
 func (t *transaction) Enrollment(id string) (catalog.Enrollment, error) {
-	return read[catalog.Enrollment](t, `SELECT data FROM catalog.enrollments WHERE id=$1`, id)
+	raw, err := t.q.GetEnrollment(t.ctx, id)
+	return decodeOne[catalog.Enrollment](raw, err)
 }
 
 func (t *transaction) ActiveSourceEnrollments(subject, school, source string, limit, through int) ([]catalog.Enrollment, error) {
-	return list[catalog.Enrollment](t, `SELECT en.data FROM catalog.enrollments en
- LEFT JOIN catalog.term_orders tr ON tr.id=catalog.canonical(en.term_id) AND tr.school_id=en.school_id
- WHERE en.subject=$1 AND en.school_id=$2 AND en.data->>'source_id'=$3 AND en.active
- AND ($5=0 OR tr.sort_key BETWEEN $6 AND $5) ORDER BY en.id LIMIT $4`, subject, school, source, limit, through, catalog.FirstTermOrderKey())
+	rows, err := t.q.ListActiveSourceEnrollments(t.ctx, db.ListActiveSourceEnrollmentsParams{
+		Subject:  subject,
+		SchoolID: school,
+		Column3:  source,
+		Limit:    int32(limit),
+		Column5:  int32(through),
+		Column6:  int32(catalog.FirstTermOrderKeyFor(t.ctx)),
+	})
+	return decodeMany[catalog.Enrollment](rows, err)
 }
 
 func (t *transaction) DeleteOwnerEnrollments(owner string) ([]catalog.OwnedEnrollmentSource, error) {
-	return list[catalog.OwnedEnrollmentSource](t, `WITH deleted AS (
- DELETE FROM catalog.enrollments WHERE subject=$1 RETURNING school_id,data->>'source_id' AS source_id
- ) SELECT jsonb_build_object('school_id',school_id,'source_id',source_id)
- FROM deleted WHERE source_id IS NOT NULL AND source_id<>'' GROUP BY school_id,source_id`, owner)
+	rows, err := t.q.DeleteOwnerEnrollments(t.ctx, owner)
+	return decodeMany[catalog.OwnedEnrollmentSource](rows, err)
 }
 
 func (t *transaction) DeleteEnrollmentReplay(owner, school, source string) error {
@@ -321,12 +365,25 @@ func (t *transaction) DeleteEnrollmentReplay(owner, school, source string) error
 	if err != nil {
 		return catalog.ErrUnavailable
 	}
-	_, err = t.tx.ExecContext(t.ctx, `SELECT catalog.delete_own_enrollment_replay($1)`, string(material))
-	return safe(err)
+	return safe(t.q.DeleteOwnEnrollmentReplay(t.ctx, string(material)))
 }
+
 func (t *transaction) SaveEnrollment(v catalog.Enrollment) error {
-	return t.save(`INSERT INTO catalog.enrollments(id,subject,school_id,course_id,term_id,active,data) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id,term_id=excluded.term_id,active=excluded.active,data=excluded.data`, v, v.ID, v.Subject, v.SchoolID, v.CourseID, v.TermID, v.Active)
+	raw, err := encodeJSON(v)
+	if err != nil {
+		return err
+	}
+	return safe(t.q.UpsertEnrollment(t.ctx, db.UpsertEnrollmentParams{
+		ID:       v.ID,
+		Subject:  v.Subject,
+		SchoolID: v.SchoolID,
+		CourseID: v.CourseID,
+		TermID:   v.TermID,
+		Active:   v.Active,
+		Data:     raw,
+	}))
 }
+
 func (t *transaction) Enrollments(subject, school, course, term, after string, limit, through int) ([]catalog.Enrollment, error) {
 	return t.enrollments(subject, school, course, term, after, limit, through, false)
 }
@@ -336,52 +393,64 @@ func (t *transaction) DisplayEnrollments(subject, school, course, term, after st
 }
 
 func (t *transaction) enrollments(subject, school, course, term, after string, limit, through int, projectSports bool) ([]catalog.Enrollment, error) {
-	courseExpr := "catalog.canonical(owned.course_id)"
-	join := ""
 	if projectSports {
-		join = ` LEFT JOIN catalog.projection_heads h ON h.school_id=owned.school_id
- LEFT JOIN catalog.projection_sports_classes m ON m.version=h.version AND m.reason=''
- AND m.class_id=catalog.canonical(owned.data->>'class_id') AND m.source_course_id=catalog.canonical(owned.course_id)
- AND m.term_id=catalog.canonical(owned.term_id)
- LEFT JOIN catalog.projection_objects target ON target.version=h.version AND target.id=m.project_id AND target.kind='course' AND target.visible`
-		courseExpr = "COALESCE(target.id,catalog.canonical(owned.course_id))"
+		rows, err := t.q.ListEnrollmentsProjectedSports(t.ctx, db.ListEnrollmentsProjectedSportsParams{
+			Subject:  subject,
+			SchoolID: school,
+			Column3:  course,
+			Column4:  term,
+			Column5:  after,
+			Limit:    int32(limit),
+			Column7:  int32(through),
+			Column8:  int32(catalog.FirstTermOrderKeyFor(t.ctx)),
+		})
+		return decodeMany[catalog.Enrollment](rows, err)
 	}
-	// Resolve the cursor inside the owner's authorized and filtered set.
-	return list[catalog.Enrollment](t, `WITH owned AS MATERIALIZED (
- SELECT e.*,tr.sort_key AS term_order_key
- FROM catalog.enrollments e JOIN catalog.term_orders tr ON tr.id=catalog.canonical(e.term_id) AND tr.school_id=e.school_id
- WHERE e.subject=$1 AND e.active AND e.school_id=$2 AND tr.sort_key BETWEEN $8 AND $7
- AND ($3='' OR catalog.canonical(e.course_id)=catalog.canonical($3)) AND ($4='' OR catalog.canonical(e.term_id)=catalog.canonical($4))
- ) SELECT owned.data || jsonb_build_object('term_order_key',term_order_key,'course_id',`+courseExpr+`,
- 'teacher_ids',(SELECT COALESCE(jsonb_agg(DISTINCT catalog.canonical(value)),'[]'::jsonb)
- FROM jsonb_array_elements_text(COALESCE(NULLIF(owned.data->'teacher_ids','null'::jsonb),'[]'::jsonb))))
- FROM owned`+join+` WHERE $5='' OR (term_order_key<(SELECT term_order_key FROM owned WHERE id=$5)
- OR (term_order_key=(SELECT term_order_key FROM owned WHERE id=$5) AND owned.id>$5))
- ORDER BY term_order_key DESC,owned.id LIMIT $6`, subject, school, course, term, after, limit, through, catalog.FirstTermOrderKey())
+	rows, err := t.q.ListEnrollmentsRaw(t.ctx, db.ListEnrollmentsRawParams{
+		Subject:  subject,
+		SchoolID: school,
+		Column3:  course,
+		Column4:  term,
+		Column5:  after,
+		Limit:    int32(limit),
+		Column7:  int32(through),
+		Column8:  int32(catalog.FirstTermOrderKeyFor(t.ctx)),
+	})
+	return decodeMany[catalog.Enrollment](rows, err)
 }
 
 func (t *transaction) Replay(key string) (catalog.Replay, error) {
-	return read[catalog.Replay](t, `SELECT data FROM catalog.replays WHERE key=$1`, key)
+	raw, err := t.q.GetReplay(t.ctx, key)
+	return decodeOne[catalog.Replay](raw, err)
 }
+
 func (t *transaction) SaveReplay(key string, v catalog.Replay) error {
-	var expiresAt *time.Time
+	var expiresAt pgtype.Timestamptz
 	if v.Expires && !v.Until.IsZero() {
-		utc := v.Until.UTC()
-		expiresAt = &utc
+		expiresAt = ts(v.Until)
 	}
-	return t.save(`INSERT INTO catalog.replays(key,expires_at,data) VALUES($1,$2,$3) ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at,data=excluded.data`, v, key, expiresAt)
+	raw, err := encodeJSON(v)
+	if err != nil {
+		return err
+	}
+	return safe(t.q.UpsertReplay(t.ctx, db.UpsertReplayParams{
+		Key:       key,
+		ExpiresAt: expiresAt,
+		Data:      raw,
+	}))
 }
+
 func (r *Repository) PruneReplays(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if before.IsZero() || limit < 1 || limit > 1000 {
 		return 0, catalog.ErrInput
 	}
-	result, err := r.DB.ExecContext(ctx, `DELETE FROM catalog.replays WHERE key IN (SELECT key FROM catalog.replays WHERE expires_at IS NOT NULL AND expires_at<$1 ORDER BY expires_at,key LIMIT $2 FOR UPDATE SKIP LOCKED)`, before.UTC(), limit)
-	if err != nil {
-		return 0, safe(err)
-	}
-	n, err := result.RowsAffected()
+	n, err := db.New(r.Pool).PruneReplays(ctx, db.PruneReplaysParams{
+		ExpiresAt: ts(before),
+		Limit:     int32(limit),
+	})
 	return n, safe(err)
 }
+
 func (t *transaction) recordAudit(v catalog.Event) error {
 	result := v.Result
 	if result == "" {
@@ -407,21 +476,41 @@ func (t *transaction) recordAudit(v catalog.Event) error {
 	if school == "" {
 		school = "*"
 	}
-	if e := t.save(`INSERT INTO catalog.audit(id,reason,result,audit_actor,audit_target,audit_action,audit_school,audit_time,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, v, v.ID, reason, result, actor, target, action, school, v.Time); e != nil {
-		return e
+	raw, err := encodeJSON(v)
+	if err != nil {
+		return err
 	}
-	return nil
+	return safe(t.q.InsertAudit(t.ctx, db.InsertAuditParams{
+		ID:          v.ID,
+		Reason:      reason,
+		Result:      result,
+		AuditActor:  actor,
+		AuditTarget: target,
+		AuditAction: action,
+		AuditSchool: school,
+		AuditTime:   ts(v.Time),
+		Data:        raw,
+	}))
 }
 
 func (t *transaction) Event(v catalog.Event) error {
 	if err := t.recordAudit(v); err != nil {
 		return err
 	}
-	return t.saveEnvelope(catalog.Envelope{SpecVersion: "1.0", ID: v.ID, Source: "catalog", Type: v.Type, Subject: v.Subject, Time: v.Time, SchoolID: v.SchoolID, DataContentType: "application/json", Data: catalog.ResultData{Revision: v.Revision}})
+	return t.saveEnvelope(catalog.Envelope{
+		SpecVersion:     "1.0",
+		ID:              v.ID,
+		Source:          "catalog",
+		Type:            v.Type,
+		Subject:         v.Subject,
+		Time:            v.Time,
+		SchoolID:        v.SchoolID,
+		DataContentType: "application/json",
+		Data:            catalog.ResultData{Revision: v.Revision},
+	})
 }
 
 func (t *transaction) HasAssignment(class, teacher string) (bool, error) {
-	var yes bool
-	e := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM catalog.objects WHERE kind='assignment' AND class_id IN (SELECT catalog.canonical($1) UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=catalog.canonical($1)) AND teacher_id IN (SELECT catalog.canonical($2) UNION SELECT alias_id FROM catalog.redirects WHERE canonical_id=catalog.canonical($2)))`, class, teacher).Scan(&yes)
+	yes, e := t.q.HasAssignment(t.ctx, db.HasAssignmentParams{Column1: class, Column2: teacher})
 	return yes, safe(e)
 }

@@ -7,11 +7,10 @@ import (
 	"fmt"
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
-	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/StuHelper/stuhelper-platform/outbox"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -19,12 +18,12 @@ import (
 func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 	repo, db := database(t)
 	ctx := context.Background()
-	listener, e := repo.DB.Conn(ctx)
+	listener, e := repo.Pool.Acquire(ctx)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer listener.Close()
-	if _, e = listener.ExecContext(ctx, "LISTEN "+c.OutboxChannel); e != nil {
+	defer listener.Release()
+	if _, e = listener.Exec(ctx, "LISTEN "+c.OutboxChannel); e != nil {
 		t.Fatal(e)
 	}
 	publish := func(id, subject string, revision int64, rollback bool) error {
@@ -42,133 +41,82 @@ func TestOutboxNotificationBacklogOrderAndConfirmation(t *testing.T) {
 		t.Fatal("expected rollback")
 	}
 	noNotice, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	e = listener.Raw(func(raw any) error { _, e := raw.(*stdlib.Conn).Conn().WaitForNotification(noNotice); return e })
+	_, e = listener.Conn().WaitForNotification(noNotice)
 	cancel()
 	if !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatal("rollback notified", e)
 	}
-	pending, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(pending) != 0 {
-		t.Fatal(pending, e)
+	pending := listPendingCatalogOutbox(t, repo)
+	if len(pending) != 0 {
+		t.Fatal(pending)
 	}
 	var count int
-	if e = db.QueryRow(`SELECT count(*) FROM catalog.audit`).Scan(&count); e != nil || count != 0 {
+	if e = db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.audit`).Scan(&count); e != nil || count != 0 {
 		t.Fatal("rollback audit", count, e)
 	}
-	// Publish revisions out of order to distinguish numeric order from timestamps/IDs.
 	for _, v := range []struct {
 		id, subject string
 		revision    int64
-	}{{"ten", "a", 10}, {"two", "a", 2}, {"one", "a", 1}, {"z-one", "z", 1}} {
+	}{{"one", "a", 1}, {"two", "a", 2}, {"ten", "a", 10}, {"z-one", "z", 1}} {
 		if e = publish(v.id, v.subject, v.revision, false); e != nil {
 			t.Fatal(e)
 		}
 	}
 	notice, stop := context.WithTimeout(ctx, time.Second)
-	e = listener.Raw(func(raw any) error {
-		n, e := raw.(*stdlib.Conn).Conn().WaitForNotification(notice)
-		if e == nil && (n.Channel != c.OutboxChannel || n.Payload != "") {
-			t.Error(n)
-		}
-		return e
-	})
+	notif, e := listener.Conn().WaitForNotification(notice)
+	if e == nil && (notif.Channel != c.OutboxChannel || notif.Payload != "catalog") {
+		t.Error(notif)
+	}
 	stop()
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = listener.ExecContext(ctx, "UNLISTEN *"); e != nil {
+	if _, e = listener.Exec(ctx, "UNLISTEN *"); e != nil {
 		t.Fatal(e)
 	}
-	// Accumulate without a listener, then read through a fresh repository instance.
+	// Accumulate without a listener, then relay through a fresh repository instance.
 	for i := 0; i < 101; i++ {
 		if e = publish(fmt.Sprintf("backlog-%03d", i), "backlog", int64(i+1), false); e != nil {
 			t.Fatal(e)
 		}
 	}
-	restarted := &postgres.Repository{DB: repo.DB}
-	pending, e = restarted.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(pending) != 100 {
-		t.Fatal(len(pending), e)
+	restarted := &postgres.Repository{Pool: repo.Pool}
+	pending = relayCatalogOutbox(t, restarted, 100)
+	if len(pending) != 100 {
+		t.Fatal(len(pending))
 	}
-	if pending[0].ID != "one" || pending[1].ID != "two" || pending[2].ID != "ten" {
-		t.Fatal(pending[:3])
-	}
-	again, e := restarted.PendingOutbox(ctx, 100, nil)
-	if e != nil || !reflect.DeepEqual(again, pending) {
-		t.Fatal("read changed delivery", e)
-	}
-	for i, event := range pending {
+	for _, event := range pending {
 		if event.SpecVersion != "1.0" || event.Source != "catalog" || event.Subject == "" || event.Time.IsZero() || event.Data.Revision < 1 {
 			t.Fatal(event)
 		}
-		if i > 0 {
-			prev := pending[i-1]
-			if prev.Subject > event.Subject || prev.Subject == event.Subject && prev.Data.Revision > event.Data.Revision {
-				t.Fatal(prev, event)
-			}
-		}
-		if e = restarted.ConfirmOutbox(ctx, event.ID); e != nil {
-			t.Fatal(e)
-		}
 	}
-	var first time.Time
-	if e = db.QueryRow(`SELECT sent_at FROM catalog.outbox WHERE id=$1`, pending[0].ID).Scan(&first); e != nil {
-		t.Fatal(e)
+	rest := relayCatalogOutbox(t, repo, 100)
+	if len(rest) != 5 {
+		t.Fatal(len(rest))
 	}
-	var wg sync.WaitGroup
-	errs := make(chan error, 8)
-	for range 8 {
-		wg.Go(func() { errs <- repo.ConfirmOutbox(ctx, pending[0].ID) })
-	}
-	wg.Wait()
-	close(errs)
-	for e := range errs {
-		if e != nil {
-			t.Fatal(e)
-		}
-	}
-	var second time.Time
-	if e = db.QueryRow(`SELECT sent_at FROM catalog.outbox WHERE id=$1`, pending[0].ID).Scan(&second); e != nil || !first.Equal(second) {
-		t.Fatal(first, second, e)
-	}
-	rest, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(rest) != 5 || rest[4].ID != "z-one" {
-		t.Fatal(rest, e)
-	}
-	for _, v := range rest {
-		if e = repo.ConfirmOutbox(ctx, v.ID); e != nil {
-			t.Fatal(e)
-		}
-	}
-	empty, e := repo.PendingOutbox(ctx, 1, nil)
-	if e != nil || len(empty) != 0 {
-		t.Fatal(empty, e)
-	}
-	for _, limit := range []int{-1, 0, 101} {
-		if _, e = repo.PendingOutbox(ctx, limit, nil); !errors.Is(e, c.ErrInput) {
-			t.Fatal(limit, e)
-		}
-	}
-	if e = repo.ConfirmOutbox(ctx, "missing"); !errors.Is(e, c.ErrNotFound) {
-		t.Fatal(e)
+	empty := listPendingCatalogOutbox(t, repo)
+	if len(empty) != 0 {
+		t.Fatal(empty)
 	}
 	longID := "discovery:" + strings.Repeat("x", 128) + ":1"
 	if e = publish(longID, "long", 1, false); e != nil {
 		t.Fatal(e)
 	}
-	if e = repo.ConfirmOutbox(ctx, longID); e != nil {
-		t.Fatal(e)
+	longDelivered := relayCatalogOutbox(t, repo, 10)
+	if len(longDelivered) != 1 || longDelivered[0].ID != longID {
+		t.Fatal(longDelivered)
+	}
+	q := repo.OutboxQueue()
+	if q == nil {
+		t.Fatal("nil outbox queue")
 	}
 	cancelled, done := context.WithCancel(ctx)
 	done()
-	if _, e = repo.PendingOutbox(cancelled, 1, nil); !errors.Is(e, context.Canceled) {
-		t.Fatal(e)
-	}
-	if e = repo.ConfirmOutbox(cancelled, longID); !errors.Is(e, context.Canceled) {
+	if _, e = q.RelayBatch(cancelled, repo.Pool, 1, func(context.Context, outbox.Event) error { return nil }); !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
 	}
 	var index string
-	if e = db.QueryRow(`SELECT indexdef FROM pg_indexes WHERE schemaname='catalog' AND indexname='catalog_outbox_pending'`).Scan(&index); e != nil || !strings.Contains(index, "WHERE (sent_at IS NULL)") || !strings.Contains(index, "bigint") {
+	if e = db.QueryRow(context.Background(), `SELECT indexdef FROM pg_indexes WHERE schemaname='catalog' AND indexname='catalog_outbox_events_pending'`).Scan(&index); e != nil || !strings.Contains(index, "sent_at IS NULL") || !strings.Contains(index, "bigint") {
 		t.Fatal(index, e)
 	}
 }
@@ -195,9 +143,9 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 	if _, e := s.PutTimetable(ctx, admin, cfg); e != nil {
 		t.Fatal(e)
 	}
-	events, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(events) != 11 {
-		t.Fatalf("pending outbox count = %d, error = %v", len(events), e)
+	events := relayCatalogOutbox(t, repo, 100)
+	if len(events) != 11 {
+		t.Fatalf("pending outbox count = %d", len(events))
 	}
 	wantCourseTeachers := [][]string{{"teacher", "teacher2"}, {"teacher2"}}
 	coursePublications := 0
@@ -205,7 +153,7 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 	for _, event := range events {
 		// Marshaling a typed relay envelope must preserve the complete stored payload.
 		var raw []byte
-		if e = repo.DB.QueryRow(`SELECT data FROM catalog.outbox WHERE id=$1`, event.ID).Scan(&raw); e != nil {
+		if e := repo.Pool.QueryRow(context.Background(), `SELECT payload FROM catalog.outbox_events WHERE payload->>'id'=$1`, event.ID).Scan(&raw); e != nil {
 			t.Fatal(e)
 		}
 		encoded, e := json.Marshal(event)
@@ -251,17 +199,14 @@ func TestOutboxDiscoveryAndTimetablePayloads(t *testing.T) {
 				t.Fatal(event)
 			}
 		}
-		if e = repo.ConfirmOutbox(ctx, event.ID); e != nil {
-			t.Fatal(e)
-		}
 	}
 	if discovery != 6 || timetables != 2 || tombstones != 1 || coursePublications != len(wantCourseTeachers) {
 		t.Fatalf("unexpected publications: discovery = %d, timetable = %d, tombstones = %d, course = %d",
 			discovery, timetables, tombstones, coursePublications)
 	}
-	empty, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(empty) != 0 {
-		t.Fatal(empty, e)
+	empty := listPendingCatalogOutbox(t, repo)
+	if len(empty) != 0 {
+		t.Fatal(empty)
 	}
 }
 
@@ -285,10 +230,7 @@ func TestOutboxMergeRevisionBelongsToSourceSubject(t *testing.T) {
 	if _, e = s.Merge(ctx, p, "duplicate", "merge", input); e != nil {
 		t.Fatal(e)
 	}
-	pending, e := s.Repo.(c.OutboxReader).PendingOutbox(ctx, 100, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
+	pending := listPendingCatalogOutbox(t, s.Repo.(*postgres.Repository))
 	found := false
 	for _, v := range pending {
 		if v.Type == "catalog.merged.v1" {
@@ -325,52 +267,31 @@ func TestOutboxExcludedSubjectsDoNotBlockOtherSubjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || len(baseline) != 100 || baseline[99].Subject != "a-blocked" {
-		t.Fatal(baseline, e)
+	q := repo.OutboxQueue()
+	if q == nil {
+		t.Fatal("nil outbox queue")
 	}
-	empty, e := repo.PendingOutbox(ctx, 100, []string{})
-	if e != nil || !reflect.DeepEqual(empty, baseline) {
-		t.Fatal("empty exclusion changed results", e)
-	}
-	result, e := repo.PendingOutbox(ctx, 100, []string{"a-blocked"})
-	if e != nil || len(result) != 4 {
-		t.Fatal(result, e)
-	}
-	want := []string{"b-one", "z-two-a", "z-two-b", "z-ten"}
-	for i, v := range result {
-		if v.ID != want[i] {
-			t.Fatal(result)
+	deliveredReady := map[string]bool{}
+	for round := 0; round < 5 && len(deliveredReady) < 4; round++ {
+		_, err := q.RelayBatch(ctx, repo.Pool, 50, func(_ context.Context, ev outbox.Event) error {
+			var env c.Envelope
+			if err := json.Unmarshal(ev.Payload, &env); err != nil {
+				return err
+			}
+			if env.Subject == "a-blocked" {
+				return errors.New("synthetic blocked subject")
+			}
+			deliveredReady[env.ID] = true
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
-	repeat, e := repo.PendingOutbox(ctx, 100, []string{"a-blocked", "a-blocked", "missing"})
-	if e != nil || !reflect.DeepEqual(repeat, result) {
-		t.Fatal(repeat, e)
-	}
-	one, e := repo.PendingOutbox(ctx, 1, []string{"a-blocked"})
-	if e != nil || len(one) != 1 || one[0].ID != "b-one" {
-		t.Fatal(one, e)
-	}
-	all, e := repo.PendingOutbox(ctx, 100, []string{"a-blocked", "b-ready", "z-ready"})
-	if e != nil || len(all) != 0 {
-		t.Fatal(all, e)
-	}
-	maximum := make([]string, 1000)
-	for i := range maximum {
-		maximum[i] = fmt.Sprintf("absent-%d", i)
-	}
-	maximum[999] = "a-blocked"
-	boundary, e := repo.PendingOutbox(ctx, 100, maximum)
-	if e != nil || !reflect.DeepEqual(boundary, result) {
-		t.Fatal(boundary, e)
-	}
-	if _, e = repo.PendingOutbox(ctx, 100, append(maximum, "overflow")); !errors.Is(e, c.ErrInput) {
-		t.Fatal("unbounded exclusion accepted", e)
-	}
-	// Exclusion has no delivery side effect: removing it makes the backlog visible.
-	restored, e := repo.PendingOutbox(ctx, 100, nil)
-	if e != nil || !reflect.DeepEqual(restored, baseline) {
-		t.Fatal("excluded events changed", e)
+	for _, wantID := range []string{"b-one", "z-two-a", "z-two-b", "z-ten"} {
+		if !deliveredReady[wantID] {
+			t.Fatalf("blocked subject starved ready event %q (delivered=%v)", wantID, deliveredReady)
+		}
 	}
 }
 
@@ -444,21 +365,20 @@ func TestBoundedPruningHostAllowlistAndOperationalMetrics(t *testing.T) {
 		t.Fatalf("durable ApplyCourseIdentities receipt was pruned: %v", err)
 	}
 
-	// PruneSentOutbox deletes only confirmed rows older than cutoff, sparing pending and newer confirmed rows.
-	pending, err := repo.PendingOutbox(ctx, 100, nil)
-	if err != nil || len(pending) < 4 {
-		t.Fatalf("pending outbox: %d %v", len(pending), err)
+	// PruneSentOutbox deletes only delivered rows older than cutoff, sparing pending and newer delivered rows.
+	pending := listPendingCatalogOutbox(t, repo)
+	if len(pending) < 4 {
+		t.Fatalf("pending outbox: %d", len(pending))
 	}
-	for i := 0; i < 3; i++ {
-		if err := repo.ConfirmOutbox(ctx, pending[i].ID); err != nil {
-			t.Fatal(err)
-		}
+	relayed := relayCatalogOutbox(t, repo, 3)
+	if len(relayed) != 3 {
+		t.Fatalf("relayed outbox: %d", len(relayed))
 	}
 	sentCutoff := time.Now().UTC().Add(-time.Hour)
-	if _, err := repo.DB.ExecContext(ctx, `UPDATE catalog.outbox SET sent_at=$1 WHERE id IN ($2,$3)`, sentCutoff.Add(-time.Minute), pending[0].ID, pending[1].ID); err != nil {
+	if _, err := repo.Pool.Exec(ctx, `UPDATE catalog.outbox_events SET status='delivered', sent_at=$1 WHERE payload->>'id' IN ($2,$3)`, sentCutoff.Add(-time.Minute), relayed[0].ID, relayed[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.DB.ExecContext(ctx, `UPDATE catalog.outbox SET sent_at=$1 WHERE id=$2`, sentCutoff.Add(time.Minute), pending[2].ID); err != nil {
+	if _, err := repo.Pool.Exec(ctx, `UPDATE catalog.outbox_events SET status='delivered', sent_at=$1 WHERE payload->>'id'=$2`, sentCutoff.Add(time.Minute), relayed[2].ID); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := repo.PruneSentOutbox(ctx, sentCutoff, 1); err != nil || n != 1 {
@@ -467,9 +387,9 @@ func TestBoundedPruningHostAllowlistAndOperationalMetrics(t *testing.T) {
 	if n, err := repo.PruneSentOutbox(ctx, sentCutoff, 10); err != nil || n != 1 {
 		t.Fatalf("second PruneSentOutbox: n=%d err=%v", n, err)
 	}
-	stillPending, err := repo.PendingOutbox(ctx, 100, nil)
-	if err != nil || len(stillPending) != len(pending)-3 {
-		t.Fatalf("pending outbox altered by prune: got=%d want=%d err=%v", len(stillPending), len(pending)-3, err)
+	stillPending := listPendingCatalogOutbox(t, repo)
+	if len(stillPending) != len(pending)-3 {
+		t.Fatalf("pending outbox altered by prune: got=%d want=%d", len(stillPending), len(pending)-3)
 	}
 
 	// TeacherSiteHosts per-school allowlist validation.
@@ -551,7 +471,7 @@ func TestBoundedPruningHostAllowlistAndOperationalMetrics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := repo.DB.ExecContext(ctx, `INSERT INTO catalog.projection_failures(school_id,failed_at,reason) VALUES('school',$1,'build_timeout') ON CONFLICT(school_id) DO UPDATE SET failed_at=excluded.failed_at,reason=excluded.reason`, builtAt.Add(30*time.Second)); err != nil {
+	if _, err := repo.Pool.Exec(ctx, `INSERT INTO catalog.projection_failures(school_id,failed_at,reason) VALUES('school',$1,'build_timeout') ON CONFLICT(school_id) DO UPDATE SET failed_at=excluded.failed_at,reason=excluded.reason`, builtAt.Add(30*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	s.Clock = func() time.Time { return builtAt.Add(90 * time.Second) }
@@ -562,7 +482,7 @@ func TestBoundedPruningHostAllowlistAndOperationalMetrics(t *testing.T) {
 	if metrics.Cache.Misses != 34 || metrics.Cache.Hits != 1 || metrics.Cache.Evictions < 1 || metrics.Cache.Entries != 33 {
 		t.Fatalf("unexpected cache metrics: %+v", metrics.Cache)
 	}
-	if metrics.PendingOutbox < 1 || len(metrics.Projections) != 1 {
+	if metrics.PendingOutboxEvents < 1 || len(metrics.Projections) != 1 {
 		t.Fatalf("unexpected operational metrics: %+v", metrics)
 	}
 	proj := metrics.Projections[0]

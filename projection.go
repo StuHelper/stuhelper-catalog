@@ -173,6 +173,16 @@ func (s *Service) RunDirectoryImport(ctx context.Context, p Principal, school, b
 	}
 	err = run(ctx)
 	if err == nil {
+		if s.Policies != nil {
+			year, season, orderKey, pErr := s.StartTermCutoff(ctx, school)
+			if pErr != nil {
+				err = pErr
+			} else {
+				ctx = WithFirstTermCutoff(ctx, year, season, orderKey)
+			}
+		}
+	}
+	if err == nil {
 		err = s.Repo.Transaction(ctx, func(t Transaction) error {
 			port, ok := t.(DirectoryProjectionTransaction)
 			if !ok {
@@ -263,6 +273,13 @@ func (s *Service) SaveTermOrders(ctx context.Context, p Principal, school string
 			}
 		}
 	}
+	if s.Policies != nil {
+		year, season, orderKey, err := s.StartTermCutoff(ctx, school)
+		if err != nil {
+			return err
+		}
+		ctx = WithFirstTermCutoff(ctx, year, season, orderKey)
+	}
 	return s.Repo.Transaction(ctx, func(t Transaction) error {
 		port, ok := t.(DirectoryProjectionTransaction)
 		if !ok {
@@ -284,6 +301,13 @@ func (s *Service) RebuildDirectory(ctx context.Context, p Principal, school stri
 	}
 	if !ValidID(school) || policy != nil && !policy.Valid() {
 		return out, ErrInput
+	}
+	if s.Policies != nil {
+		year, season, orderKey, err := s.StartTermCutoff(ctx, school)
+		if err != nil {
+			return out, err
+		}
+		ctx = WithFirstTermCutoff(ctx, year, season, orderKey)
 	}
 	// Large complete generations can take several minutes. Keep the publication
 	// deadline consistent with the teacher worker while preserving per-statement bounds.

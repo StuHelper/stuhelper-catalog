@@ -96,11 +96,15 @@ func (s *Service) ReviewTerm(ctx context.Context, id string) (Object, error) {
 		if term.Kind != "term" {
 			return ErrNotFound
 		}
+		_, _, floor, err := s.StartTermCutoff(ctx, term.SchoolID)
+		if err != nil {
+			return err
+		}
 		order, err := tx.SchoolTermOrder(term.SchoolID, term.ID)
 		if err != nil {
 			return err
 		}
-		if order > 0 && order < FirstTermOrderKey() {
+		if order > 0 && order < floor {
 			return ErrTermBeforeStart
 		}
 		if order == 0 {
@@ -118,18 +122,28 @@ func (s *Service) CourseOfferingTerms(ctx context.Context, course string) ([]Obj
 	if !ValidID(course) {
 		return nil, ErrInput
 	}
-	var terms []Object
+	var target Object
 	err := s.Repo.Transaction(ctx, func(tx Transaction) error {
-		target, err := tx.PublicObject(course)
-		if err != nil {
-			return err
-		}
-		if target.Kind != "course" || target.Inactive {
-			return ErrNotFound
-		}
-		terms, err = tx.List(Filter{Kind: "term", SchoolID: target.SchoolID,
+		var e error
+		target, e = tx.PublicObject(course)
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	if target.Kind != "course" || target.Inactive {
+		return nil, ErrNotFound
+	}
+	_, _, floor, err := s.StartTermCutoff(ctx, target.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	var terms []Object
+	err = s.Repo.Transaction(WithFirstTermOrderKey(ctx, floor), func(tx Transaction) error {
+		var e error
+		terms, e = tx.List(Filter{Kind: "term", SchoolID: target.SchoolID,
 			CourseID: cmp.Or(target.CanonicalID, target.ID), Limit: maxReviewCandidates})
-		return err
+		return e
 	})
 	if len(terms) > maxReviewCandidates {
 		return nil, ErrUnavailable
@@ -142,21 +156,30 @@ func (s *Service) CourseTermTeachers(ctx context.Context, course, term string) (
 	if !ValidID(course) || !ValidID(term) {
 		return nil, ErrInput
 	}
-	var ids []string
+	var target, period Object
 	err := s.Repo.Transaction(ctx, func(tx Transaction) error {
-		target, e := tx.PublicObject(course)
+		var e error
+		target, e = tx.PublicObject(course)
 		if e != nil {
 			return e
 		}
-		period, e := tx.PublicObject(term)
-		if e != nil {
-			return e
-		}
-		if target.Kind != "course" || period.Kind != "term" || target.SchoolID != period.SchoolID || target.Inactive || period.Inactive {
-			return ErrInput
-		}
-		course = cmp.Or(target.CanonicalID, target.ID)
-		term = cmp.Or(period.CanonicalID, period.ID)
+		period, e = tx.PublicObject(term)
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	if target.Kind != "course" || period.Kind != "term" || target.SchoolID != period.SchoolID || target.Inactive || period.Inactive {
+		return nil, ErrInput
+	}
+	_, _, floor, err := s.StartTermCutoff(ctx, target.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	course = cmp.Or(target.CanonicalID, target.ID)
+	term = cmp.Or(period.CanonicalID, period.ID)
+	var ids []string
+	err = s.Repo.Transaction(WithFirstTermOrderKey(ctx, floor), func(tx Transaction) error {
 		terms, err := tx.List(Filter{Kind: "term", SchoolID: target.SchoolID, CourseID: course, IDs: []string{term}, Limit: 1})
 		if err != nil {
 			return err

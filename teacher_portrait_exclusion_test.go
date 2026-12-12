@@ -49,7 +49,7 @@ func TestExcludeSitePortraitChecksEveryReference(t *testing.T) {
 		t.Fatal("non-photo publication changed")
 	}
 	var audits, photos int
-	if err := db.QueryRow(`SELECT (SELECT count(*) FROM catalog.audit WHERE audit_action='catalog.teacher-portrait.excluded.v1'),(SELECT count(*) FROM catalog.teacher_homepage_photos)`).Scan(&audits, &photos); err != nil || audits != 2 || photos != 0 {
+	if err := db.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM catalog.audit WHERE audit_action='catalog.teacher-portrait.excluded.v1'),(SELECT count(*) FROM catalog.teacher_homepage_photos)`).Scan(&audits, &photos); err != nil || audits != 2 || photos != 0 {
 		t.Fatal(audits, photos, err)
 	}
 	scope, err := s.HomepageDetailScope(ctx, p, in.SchoolID)

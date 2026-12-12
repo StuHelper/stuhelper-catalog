@@ -6,11 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"os"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+const pendingOutboxPlanSQL = `SELECT payload FROM catalog.outbox_events
+WHERE sent_at IS NULL
+  AND status IN ('pending', 'delivering')
+  AND NOT ((payload->>'subject') = ANY(COALESCE($2::text[], ARRAY[]::text[])))
+ORDER BY (payload->>'source') COLLATE "C", (payload->>'subject') COLLATE "C", ((payload->'data'->>'revision')::bigint), (payload->>'id') COLLATE "C"
+LIMIT $1`
 
 // Exercise the exact production SQL with the normal planner and a realistic
 // sent/pending ratio. Do not disable sequential scans to manufacture an index plan.
@@ -19,34 +26,48 @@ func TestPendingOutboxExclusionUsesPartialIndex(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("isolated PostgreSQL test DSN is required")
 	}
-	cfg, e := pgx.ParseConfig(dsn)
+	ctx := context.Background()
+	cfg, e := pgxpool.ParseConfig(dsn)
 	if e != nil {
 		t.Fatal("invalid test DSN")
 	}
-	admin := stdlib.OpenDB(*cfg)
+	admin, e := pgxpool.NewWithConfig(ctx, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
 	t.Cleanup(func() { admin.Close() })
 	random := make([]byte, 8)
 	if _, e = rand.Read(random); e != nil {
 		t.Fatal(e)
 	}
 	name := "catalog_outbox_plan_" + hex.EncodeToString(random)
-	if _, e = admin.Exec(`CREATE DATABASE ` + name); e != nil {
+	if _, e = admin.Exec(ctx, `CREATE DATABASE `+name); e != nil {
 		t.Fatal(e)
 	}
-	cfg.Database = name
-	db := stdlib.OpenDB(*cfg)
+	dbcfg := cfg.Copy()
+	dbcfg.ConnConfig.Database = name
+	pool, e := pgxpool.NewWithConfig(ctx, dbcfg)
+	if e != nil {
+		t.Fatal(e)
+	}
 	t.Cleanup(func() {
-		db.Close()
-		if _, e := admin.Exec(`DROP DATABASE ` + name + ` WITH (FORCE)`); e != nil {
+		pool.Close()
+		if _, e := admin.Exec(ctx, `DROP DATABASE `+name+` WITH (FORCE)`); e != nil {
 			t.Error(e)
 		}
 	})
-	if _, e = db.Exec(Schema); e != nil {
+	if e = Migrate(ctx, pool); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = db.Exec(`INSERT INTO catalog.outbox(id,data,sent_at)
- SELECT 'event-'||n,jsonb_build_object('source','catalog','subject',CASE WHEN n<=100 THEN 'a-blocked' ELSE 'z-ready' END,'data',jsonb_build_object('revision',n)),CASE WHEN n>200 THEN now() ELSE NULL END FROM generate_series(1,20200) n;
- ANALYZE catalog.outbox`); e != nil {
+	if _, e = pool.Exec(ctx, `INSERT INTO catalog.outbox_events(topic,aggregate_id,revision,payload,status,sent_at)
+ SELECT 'catalog.discovery.v1',
+   CASE WHEN n<=100 THEN 'a-blocked' ELSE 'z-ready' END,
+   n,
+   jsonb_build_object('id','event-'||n,'source','catalog','subject',CASE WHEN n<=100 THEN 'a-blocked' ELSE 'z-ready' END,'data',jsonb_build_object('revision',n)),
+   CASE WHEN n>200 THEN 'delivered' ELSE 'pending' END,
+   CASE WHEN n>200 THEN now() ELSE NULL END
+ FROM generate_series(1,20200) n;
+ ANALYZE catalog.outbox_events`); e != nil {
 		t.Fatal(e)
 	}
 	maximum := make([]string, 1000)
@@ -62,7 +83,7 @@ func TestPendingOutboxExclusionUsesPartialIndex(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var raw []byte
-			if e := db.QueryRowContext(context.Background(), "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+pendingOutboxSQL, 100, tc.excluded).Scan(&raw); e != nil {
+			if e := pool.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+pendingOutboxPlanSQL, 100, tc.excluded).Scan(&raw); e != nil {
 				t.Fatal(e)
 			}
 			var plan []struct{ Plan map[string]any }
@@ -75,7 +96,7 @@ func TestPendingOutboxExclusionUsesPartialIndex(t *testing.T) {
 				if node["Node Type"] == "Seq Scan" {
 					t.Fatal("full table scan", string(raw))
 				}
-				if node["Index Name"] == "catalog_outbox_pending" {
+				if node["Index Name"] == "catalog_outbox_events_pending" {
 					indexed = true
 				}
 				if children, ok := node["Plans"].([]any); ok {

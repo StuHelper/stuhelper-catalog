@@ -75,6 +75,7 @@ scenario_tests:
   GUARD-02:
     - guard_contract_test.go#TestGuardReadContract
   GUARD-03:
+    - encoded_pagination_test.go#TestEncodedPaginationIndependentReaders
     - guard_pagination_test.go#TestGuardCatalogCursorsBoundDepthAndReadScope
     - address_test.go#TestPublicAddressesKeepAliasesAndRequireAdmission
     - address_test.go#TestLegacyNumericTeacherAddressStopsResolvingAfterUpgrade
@@ -89,6 +90,7 @@ scenario_tests:
   TERMFLOOR-03:
     - termfloor_timetable_test.go#TestTimetableFloorInventoryAndCleanupPostgres
   REVIEWUX-01:
+    - issued_references_test.go#TestReviewComposerCandidatesRoundTripIssuedReferences
     - projection_test.go#TestReviewOfferingTermsUseCourseAndCutoff
   MC-SD-01:
     - school_data_test.go#TestMissingSchoolDataAuthorizationSkipsPersonalSources
@@ -383,8 +385,20 @@ scenario_tests:
   CAT-PROJECTION-05:
     - projection_performance_test.go#TestDirectoryProjectionProductionScaleBeforeAfter
   CAT-ADDRESS-01:
+    - http_cache_policy_test.go#TestCatalogHTTPProblemsAndPublicIDFailures
     - address_test.go#TestPublicAddressesKeepAliasesAndRequireAdmission
     - address_test.go#TestAddressMigrationConcurrentTeacherReservations
     - address_test.go#TestProjectedAddressesPublishWithCompletedSourceImport
     - address_test.go#TestAddressResolutionKeepsOnePublishedSnapshot
     - address_test.go#TestAddressMigrationRestoresPublishedCurrentAddress
+  MIGRATE-GOOSE-01:
+    - postgres/standards_test.go#TestCatalogLegacyUpgradeAndGooseIdempotency
+  OUTBOX-LEASE-01:
+    - postgres/standards_test.go#TestCatalogOutboxSkipLockedLeaseAndDeadLetter
+  SQL-SAFETY-01:
+    - postgres/standards_test.go#TestCatalogDynamicQuerySQLSafety
+  CACHE-L3-ETAG-01:
+    - http_cache_policy_test.go#TestCatalogAdminConditionalReadsRecheckPermission
+    - postgres/directory_cache_test.go#TestDirectoryCacheReleasesFailedBuilder
+    - postgres/directory_cache_test.go#TestDirectoryCacheHonorsPinnedBudgetAndNewerRevision
+    - cache_etag_test.go#TestCatalogFilterOptionsL3CacheAndConditionalETag304

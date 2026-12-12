@@ -2,8 +2,8 @@ package catalog_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"reflect"
 	"testing"
 	"time"
@@ -32,16 +32,16 @@ func TestMaintenanceImportReplaysPagesAndMatchesEagerAliases(t *testing.T) {
 		if err := repo.CheckRuntime(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := admin.Exec(`CREATE SCHEMA verification;
+		if _, err := admin.Exec(context.Background(), `CREATE SCHEMA verification;
 CREATE TABLE verification.private_grants (id text);
 INSERT INTO catalog.redirects(alias_id,canonical_id,reason,created_at)
 VALUES('old','course','synthetic',now()),('legacy','teacher','synthetic',now())`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.DB.Exec(`SELECT id FROM verification.private_grants`); err == nil {
+		if _, err := repo.Pool.Exec(context.Background(), `SELECT id FROM verification.private_grants`); err == nil {
 			t.Fatal("Catalog identity read Verification data")
 		}
-		if _, err := repo.DB.Exec(`CREATE TABLE catalog.unsafe_ddl(id text)`); err == nil {
+		if _, err := repo.Pool.Exec(context.Background(), `CREATE TABLE catalog.unsafe_ddl(id text)`); err == nil {
 			t.Fatal("Catalog identity executed DDL")
 		}
 
@@ -52,10 +52,10 @@ VALUES('old','course','synthetic',now()),('legacy','teacher','synthetic',now())`
 				Objects: []c.Object{{ID: "test-assignment", Kind: "assignment", SchoolID: "school", Name: "Alias assignment", ClassID: "class", TeacherID: "legacy"}}},
 		}
 		keys := []string{"same-batch/page-0", "same-batch/page-1"}
-		readCount := func(db *sql.DB, statement string) int {
+		readCount := func(db *pgxpool.Pool, statement string) int {
 			t.Helper()
 			var count int
-			if err := db.QueryRowContext(ctx, statement).Scan(&count); err != nil {
+			if err := db.QueryRow(ctx, statement).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
 			return count
@@ -112,7 +112,7 @@ VALUES('old','course','synthetic',now()),('legacy','teacher','synthetic',now())`
 		if published, err := s.CompletedDirectoryImport(ctx, p, "school", "different-batch"); err != nil || published != nil {
 			t.Fatalf("an unrelated batch is reusable: %v, %v", published != nil, err)
 		}
-		rows, err := admin.QueryContext(ctx, `SELECT alias_id || '=' || canonical_id
+		rows, err := admin.Query(ctx, `SELECT alias_id || '=' || canonical_id
 FROM catalog.redirects WHERE alias_id IN ('test-offering','test-assignment') ORDER BY alias_id`)
 		if err != nil {
 			t.Fatal(err)
@@ -131,7 +131,7 @@ FROM catalog.redirects WHERE alias_id IN ('test-offering','test-assignment') ORD
 		}
 		out.objects = readCount(admin, `SELECT count(*) FROM catalog.objects WHERE id IN ('test-offering','test-assignment')`)
 		out.replays = readCount(admin, `SELECT count(*) FROM catalog.replays`)
-		out.events = readCount(admin, `SELECT count(*) FROM catalog.outbox`)
+		out.events = readCount(admin, `SELECT count(*) FROM catalog.outbox_events`)
 		return out
 	}
 	var eager, resumed result

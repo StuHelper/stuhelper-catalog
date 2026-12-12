@@ -513,7 +513,7 @@ func TestMaintenancePreAuthAndRejectMergedSourceCorrection(t *testing.T) {
 	}
 	repo := s.Repo.(*postgres.Repository)
 	var histBefore int
-	if err := repo.DB.QueryRow(`SELECT count(*) FROM catalog.history WHERE id='course-old'`).Scan(&histBefore); err != nil {
+	if err := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.history WHERE id='course-old'`).Scan(&histBefore); err != nil {
 		t.Fatal(err)
 	}
 	forgedName := "Forged Name On Alias"
@@ -522,7 +522,7 @@ func TestMaintenancePreAuthAndRejectMergedSourceCorrection(t *testing.T) {
 		t.Fatalf("Correct on merged source alias returned %v (oldAdmin=%+v), want ErrConflict", err, oldAdmin)
 	}
 	var histAfter int
-	if err := repo.DB.QueryRow(`SELECT count(*) FROM catalog.history WHERE id='course-old'`).Scan(&histAfter); err != nil || histAfter != histBefore {
+	if err := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.history WHERE id='course-old'`).Scan(&histAfter); err != nil || histAfter != histBefore {
 		t.Fatalf("merged alias history mutated: before=%d after=%d err=%v", histBefore, histAfter, err)
 	}
 

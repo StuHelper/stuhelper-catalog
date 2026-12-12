@@ -11,8 +11,10 @@ check-generated:
 check: check-generated
 	test -n "$(STUHELPER_CATALOG_TEST_DSN)" || (echo 'Set STUHELPER_CATALOG_TEST_DSN to an isolated PostgreSQL test server'; exit 1)
 	pnpm exec stuhelper-check repository
+	pnpm exec stuhelper-check contracts
 	node scripts/check-module.mjs
 	pnpm exec stuhelper-check docs
+	pnpm exec stuhelper-check standards --gates=go-pgxpool,go-sqlc,go-outbox,go-etag --require-l3-cache --require-outbox
 	test -z "$$(gofmt -l .)"
 	go vet ./...
 	go test -race ./...

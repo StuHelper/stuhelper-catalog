@@ -1,6 +1,8 @@
 package postgres
 
-import c "github.com/StuHelper/stuhelper-catalog"
+import (
+	c "github.com/StuHelper/stuhelper-catalog"
+)
 
 func (t *transaction) FilterOptions(kind, school string) (c.FilterOptions, error) {
 	out := c.FilterOptions{Kind: kind, Departments: []c.FilterOption{}, Categories: []c.FilterOption{}, Natures: []c.FilterOption{}}
@@ -8,10 +10,10 @@ func (t *transaction) FilterOptions(kind, school string) (c.FilterOptions, error
 		return out, c.ErrUnavailable
 	}
 	// Revision and members must describe the same snapshot, including cache hits.
-	if _, err := t.tx.ExecContext(t.ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+	if err := t.q.SetTxRepeatableReadOnly(t.ctx); err != nil {
 		return out, safe(err)
 	}
-	if _, err := t.tx.ExecContext(t.ctx, "SET LOCAL jit=off"); err != nil {
+	if err := t.q.SetLocalJitOff(t.ctx); err != nil {
 		return out, safe(err)
 	}
 	if t.projectionRead {

@@ -7,7 +7,6 @@ import (
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/httpapi"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
-	"github.com/jackc/pgx/v5/stdlib"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -228,10 +227,10 @@ func TestTimetableRevisionAuditConcurrencyAndMigration(t *testing.T) {
 		t.Fatal(success, conflict)
 	}
 	var audits, events int
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.audit WHERE data->>'Type'='catalog.timetable.updated.v1'`).Scan(&audits); e != nil {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.audit WHERE data->>'Type'='catalog.timetable.updated.v1'`).Scan(&audits); e != nil {
 		t.Fatal(e)
 	}
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'type'='catalog.timetable.updated.v1' AND sent_at IS NULL`).Scan(&events); e != nil || audits != 2 || events != 2 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE topic='catalog.timetable.updated.v1' AND sent_at IS NULL`).Scan(&events); e != nil || audits != 2 || events != 2 {
 		t.Fatal(audits, events, e)
 	}
 	v, e := s.GetTimetable(ctx, admin, "school", "term1")
@@ -259,12 +258,12 @@ func TestTimetableTransactionNotificationAndMigration(t *testing.T) {
 	if err := s.SaveTermOrders(ctx, admin, "school", []c.TermOrder{{ID: "term1", Year: 2026, Season: "autumn"}}); err != nil {
 		t.Fatal(err)
 	}
-	listener, e := repo.DB.Conn(ctx)
+	listener, e := repo.Pool.Acquire(ctx)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer listener.Close()
-	if _, e = listener.ExecContext(ctx, `LISTEN catalog_outbox`); e != nil {
+	defer listener.Release()
+	if _, e = listener.Exec(ctx, `LISTEN `+c.OutboxChannel); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = s.PutTimetable(ctx, admin, timetable()); e != nil {
@@ -272,17 +271,15 @@ func TestTimetableTransactionNotificationAndMigration(t *testing.T) {
 	}
 	timeout, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if e = listener.Raw(func(raw any) error {
-		n, e := raw.(*stdlib.Conn).Conn().WaitForNotification(timeout)
-		if e == nil && n.Channel != "catalog_outbox" {
-			t.Error(n)
-		}
-		return e
-	}); e != nil {
+	notif, e := listener.Conn().WaitForNotification(timeout)
+	if e != nil {
 		t.Fatal(e)
 	}
+	if notif.Channel != c.OutboxChannel || notif.Payload != "catalog" {
+		t.Error(notif)
+	}
 	// A failed audit must roll back the configuration and its pending event.
-	if _, e = migration.Exec(`CREATE FUNCTION catalog.reject_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test audit failure'; END $$; CREATE TRIGGER reject_audit BEFORE INSERT ON catalog.audit FOR EACH ROW EXECUTE FUNCTION catalog.reject_audit()`); e != nil {
+	if _, e = migration.Exec(context.Background(), `CREATE FUNCTION catalog.reject_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test audit failure'; END $$; CREATE TRIGGER reject_audit BEFORE INSERT ON catalog.audit FOR EACH ROW EXECUTE FUNCTION catalog.reject_audit()`); e != nil {
 		t.Fatal(e)
 	}
 	cfg := timetable()
@@ -296,17 +293,17 @@ func TestTimetableTransactionNotificationAndMigration(t *testing.T) {
 		t.Fatal(stored, e)
 	}
 	var count int
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'type'='catalog.timetable.updated.v1'`).Scan(&count); e != nil || count != 1 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE topic='catalog.timetable.updated.v1'`).Scan(&count); e != nil || count != 1 {
 		t.Fatal(count, e)
 	}
 	// Reapplying schema preserves pending events, configuration, and confirmations.
-	if _, e = migration.Exec(`UPDATE catalog.outbox SET sent_at=now() WHERE data->>'type'='catalog.imported.v1'`); e != nil {
+	if _, e = migration.Exec(context.Background(), `UPDATE catalog.outbox_events SET status='delivered', sent_at=now() WHERE topic='catalog.imported.v1'`); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = migration.Exec(postgres.Schema); e != nil {
+	if e = postgres.Migrate(ctx, migration); e != nil {
 		t.Fatal(e)
 	}
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE sent_at IS NOT NULL`).Scan(&count); e != nil || count != 1 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE sent_at IS NOT NULL`).Scan(&count); e != nil || count != 1 {
 		t.Fatal(count, e)
 	}
 	stored, e = s.GetTimetable(ctx, admin, "school", "term1")

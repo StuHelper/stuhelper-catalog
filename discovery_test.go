@@ -8,7 +8,6 @@ import (
 	c "github.com/StuHelper/stuhelper-catalog"
 	a "github.com/StuHelper/stuhelper-catalog/auditquery"
 	"github.com/StuHelper/stuhelper-catalog/postgres"
-	"github.com/jackc/pgx/v5/stdlib"
 	"slices"
 	"strings"
 	"testing"
@@ -73,10 +72,7 @@ func TestProjectedDiscoveryUsesThePublishedTeachingRelations(t *testing.T) {
 	assertTeachers("current", doc.TeacherIDs, "second-teacher", "teacher")
 	assertTeachers("snapshot", snapshot().TeacherIDs, "second-teacher", "teacher")
 	var foundEvent bool
-	events, err := repo.PendingOutbox(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	events := listPendingCatalogOutbox(t, repo)
 	for _, event := range events {
 		if event.Type == "catalog.discovery.v1" && event.Subject == "course" && event.Data.Revision == doc.Revision {
 			assertTeachers("outbox", event.Data.TeacherIDs, "second-teacher", "teacher")
@@ -90,8 +86,9 @@ func TestProjectedDiscoveryUsesThePublishedTeachingRelations(t *testing.T) {
 
 	// Test upgrading persisted projection data created by an older Catalog.
 	before := snapshot().Revision
-	if _, err := owner.ExecContext(ctx, `UPDATE catalog.projection_documents SET data=data-'teacher_ids';
- UPDATE catalog.projection_generations SET format_version=1`); err != nil {
+	if _, err := owner.Exec(ctx, `UPDATE catalog.projection_documents SET data=data-'teacher_ids';
+ UPDATE catalog.projection_generations SET format_version=1;
+ DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -106,7 +103,7 @@ func TestProjectedDiscoveryUsesThePublishedTeachingRelations(t *testing.T) {
 	}
 
 	// Current search drops a teacher unavailable during an in-progress rebuild.
-	if _, err := owner.ExecContext(ctx, `INSERT INTO catalog.projection_pending(school_id,requested_at,updated_at,verified_teachers_unavailable_ids)
+	if _, err := owner.Exec(ctx, `INSERT INTO catalog.projection_pending(school_id,requested_at,updated_at,verified_teachers_unavailable_ids)
  VALUES('school',now(),now(),ARRAY['second-teacher'])
  ON CONFLICT(school_id) DO UPDATE SET verified_teachers_unavailable_ids=excluded.verified_teachers_unavailable_ids`); err != nil {
 		t.Fatal(err)
@@ -156,7 +153,7 @@ func TestDiscoveryEventsRollbackMergeDeletionAndCurrent(t *testing.T) {
 		t.Fatal(e)
 	}
 	var count int
-	if e := repo.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'type'='catalog.discovery.v1'`).Scan(&count); e != nil || count != 0 {
+	if e := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE topic='catalog.discovery.v1'`).Scan(&count); e != nil || count != 0 {
 		t.Fatal(count, e)
 	}
 	first := publishFixtureDirectory(t, s, p)
@@ -164,7 +161,7 @@ func TestDiscoveryEventsRollbackMergeDeletionAndCurrent(t *testing.T) {
 	if _, e := s.Import(ctx, p, "seed", in); e != nil {
 		t.Fatal(e)
 	}
-	if e := repo.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'type'='catalog.discovery.v1'`).Scan(&count); e != nil || count != 5 {
+	if e := repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE topic='catalog.discovery.v1'`).Scan(&count); e != nil || count != 5 {
 		t.Fatal(count, e)
 	}
 	name := "new title"
@@ -214,8 +211,8 @@ func TestDiscoveryEventsRollbackMergeDeletionAndCurrent(t *testing.T) {
 	}
 	// The latest event for each published ID carries exactly the snapshot
 	// document, including tombstones. Check the whole set to catch extra IDs.
-	rows, e := repo.DB.Query(`SELECT DISTINCT ON ((data->>'subject') COLLATE "C") data FROM catalog.outbox
- WHERE data->>'type'='catalog.discovery.v1' ORDER BY (data->>'subject') COLLATE "C", (data->'data'->>'revision')::bigint DESC`)
+	rows, e := repo.Pool.Query(context.Background(), `SELECT DISTINCT ON (aggregate_id COLLATE "C") payload FROM catalog.outbox_events
+ WHERE topic='catalog.discovery.v1' ORDER BY aggregate_id COLLATE "C", (payload->'data'->>'revision')::bigint DESC`)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -255,10 +252,10 @@ func TestDiscoveryEventsRollbackMergeDeletionAndCurrent(t *testing.T) {
 	if _, e = s.Import(ctx, p, "bad", failed); e == nil {
 		t.Fatal("invalid import accepted")
 	}
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.discovery_history WHERE id='rollback-course'`).Scan(&count); e != nil || count != 0 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.discovery_history WHERE id='rollback-course'`).Scan(&count); e != nil || count != 0 {
 		t.Fatal(count, e)
 	}
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'subject'='rollback-course'`).Scan(&count); e != nil || count != 0 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE aggregate_id='rollback-course'`).Scan(&count); e != nil || count != 0 {
 		t.Fatal(count, e)
 	}
 	audits, e := repo.ReadAudit(ctx, a.Request{Scopes: []a.Scope{{School: "school", Group: "*", Module: "catalog"}}, Until: time.Now().Add(time.Minute), Limit: 101})
@@ -333,7 +330,7 @@ func TestDiscoverySnapshotStableWithUpdatesLateCommitsAndRetention(t *testing.T)
 	if e != nil || len(fresh.Items) != 5 {
 		t.Fatal(fresh, e)
 	}
-	if _, e = repo.DB.Exec(`DELETE FROM catalog.discovery_history WHERE id='teacher' AND revision=1`); e != nil {
+	if _, e = repo.Pool.Exec(context.Background(), `DELETE FROM catalog.discovery_history WHERE id='teacher' AND revision=1`); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = repo.DiscoverySnapshot(ctx, firstCursor, 1); !errors.Is(e, c.ErrUnavailable) {
@@ -367,15 +364,15 @@ func TestDiscoveryNotificationAndAuditAtomicity(t *testing.T) {
 	if e != nil || len(visible) != 1 || visible[0].Target.ID != "school-teacher" {
 		t.Fatal(visible, e)
 	}
-	listener, e := repo.DB.Conn(ctx)
+	listener, e := repo.Pool.Acquire(ctx)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer listener.Close()
-	if _, e = listener.ExecContext(ctx, `LISTEN catalog_outbox`); e != nil {
+	defer listener.Release()
+	if _, e = listener.Exec(ctx, `LISTEN `+c.OutboxChannel); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = migration.Exec(`CREATE FUNCTION catalog.fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END $$; CREATE TRIGGER fail_audit BEFORE INSERT ON catalog.audit FOR EACH ROW EXECUTE FUNCTION catalog.fail_audit()`); e != nil {
+	if _, e = migration.Exec(context.Background(), `CREATE FUNCTION catalog.fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END $$; CREATE TRIGGER fail_audit BEFORE INSERT ON catalog.audit FOR EACH ROW EXECUTE FUNCTION catalog.fail_audit()`); e != nil {
 		t.Fatal(e)
 	}
 	title := "Updated"
@@ -383,19 +380,19 @@ func TestDiscoveryNotificationAndAuditAtomicity(t *testing.T) {
 		t.Fatal("audit failure committed")
 	}
 	var n int
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.discovery_history WHERE id='school-teacher'`).Scan(&n); e != nil || n != 1 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.discovery_history WHERE id='school-teacher'`).Scan(&n); e != nil || n != 1 {
 		t.Fatal(n, e)
 	}
-	if e = repo.DB.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'subject'='school-teacher'`).Scan(&n); e != nil || n != 1 {
+	if e = repo.Pool.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE aggregate_id='school-teacher'`).Scan(&n); e != nil || n != 1 {
 		t.Fatal(n, e)
 	}
 	noNotification, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
-	e = listener.Raw(func(raw any) error { _, e := raw.(*stdlib.Conn).Conn().WaitForNotification(noNotification); return e })
+	_, e = listener.Conn().WaitForNotification(noNotification)
 	cancel()
 	if !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatal("rollback notified", e)
 	}
-	if _, e = migration.Exec(`DROP TRIGGER fail_audit ON catalog.audit`); e != nil {
+	if _, e = migration.Exec(context.Background(), `DROP TRIGGER fail_audit ON catalog.audit`); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = s.Correct(ctx, p, "school-teacher", "correct", c.Correction{Revision: 1, Name: &title}); e != nil {
@@ -403,13 +400,10 @@ func TestDiscoveryNotificationAndAuditAtomicity(t *testing.T) {
 	}
 	notification, stop := context.WithTimeout(ctx, time.Second)
 	defer stop()
-	e = listener.Raw(func(raw any) error {
-		n, e := raw.(*stdlib.Conn).Conn().WaitForNotification(notification)
-		if e == nil && n.Channel != "catalog_outbox" {
-			t.Error(n)
-		}
-		return e
-	})
+	notif, e := listener.Conn().WaitForNotification(notification)
+	if e == nil && (notif.Channel != c.OutboxChannel || notif.Payload != "catalog") {
+		t.Error(notif)
+	}
 	if e != nil {
 		t.Fatal(e)
 	}

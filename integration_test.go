@@ -28,7 +28,7 @@ func (f fixtureSchoolData) WithSchoolData(ctx context.Context, _ string, read fu
 func fixture(t *testing.T) (*c.Service, c.Principal, c.Import) {
 	t.Helper()
 	repo, db := database(t)
-	if _, err := db.Exec(`INSERT INTO catalog.term_orders(school_id,id,sort_key,data) VALUES
+	if _, err := db.Exec(context.Background(), `INSERT INTO catalog.term_orders(school_id,id,sort_key,data) VALUES
  ('school','term1',20263,'{"id":"term1","year":2026,"season":"autumn"}'),
  ('school','term2',20271,'{"id":"term2","year":2027,"season":"spring"}')`); err != nil {
 		t.Fatal(err)

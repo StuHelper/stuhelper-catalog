@@ -105,7 +105,7 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 		t.Fatal(err)
 	}
 	var approvedAt time.Time
-	if err := db.QueryRow(`SELECT verified_homepage_at FROM catalog.teacher_directory WHERE teacher_id=$1 AND verified_homepage AND NOT teaching AND NOT official`, teacher).Scan(&approvedAt); err != nil || !approvedAt.Equal(now) {
+	if err := db.QueryRow(context.Background(), `SELECT verified_homepage_at FROM catalog.teacher_directory WHERE teacher_id=$1 AND verified_homepage AND NOT teaching AND NOT official`, teacher).Scan(&approvedAt); err != nil || !approvedAt.Equal(now) {
 		t.Fatalf("independent approval provenance: %v %v", approvedAt, err)
 	}
 	wantCounts := baseline
@@ -119,8 +119,8 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 	publish()
 	checkVisible(true)
 	var discoverEvents int
-	err := db.QueryRow(`SELECT count(*) FROM catalog.outbox WHERE data->>'type'='catalog.discovery.v1'
- AND data->>'subject'=$1 AND (data->'data'->>'visible')::boolean`, teacher).Scan(&discoverEvents)
+	err := db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.outbox_events WHERE topic='catalog.discovery.v1'
+ AND aggregate_id=$1 AND (payload->'data'->>'visible')::boolean`, teacher).Scan(&discoverEvents)
 	if err != nil || discoverEvents != 1 {
 		t.Fatalf("approved teacher discovery events=%d err=%v", discoverEvents, err)
 	}
@@ -176,7 +176,7 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 	if got := counts(); got.VerifiedHomepage != 0 {
 		t.Fatalf("inactive teacher still counted: %+v", got)
 	}
-	if err := db.QueryRow(`SELECT count(*) FROM catalog.teacher_homepage_review_state WHERE school_id='school'`).Scan(&discoverEvents); err != nil ||
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.teacher_homepage_review_state WHERE school_id='school'`).Scan(&discoverEvents); err != nil ||
 		discoverEvents != 0 {
 		t.Fatalf("independent revocation unexpectedly activated v2 website import state: count=%d err=%v", discoverEvents, err)
 	}
@@ -228,7 +228,7 @@ func TestVerifiedTeacherHomepagePublicationCreatesIndependentDirectoryEvidence(t
 		t.Fatal(err)
 	}
 	var oldTeaching, oldVerified bool
-	err = db.QueryRow(`SELECT p.teaching,p.verified_homepage
+	err = db.QueryRow(context.Background(), `SELECT p.teaching,p.verified_homepage
  FROM catalog.projection_objects p JOIN catalog.projection_heads h ON h.version=p.version WHERE p.id=$1`, taught).
 		Scan(&oldTeaching, &oldVerified)
 	if err != nil || !oldTeaching || oldVerified {

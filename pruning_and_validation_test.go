@@ -106,15 +106,14 @@ func TestBoundedPruningAndInputValidation(t *testing.T) {
 		}
 		repo := s.Repo.(*postgres.Repository)
 
-		// 1. Outbox: confirm 2 events, leave rest unsent; PruneSentOutbox with limit=1 deletes 1 confirmed row and preserves unsent rows.
-		pending, err := repo.PendingOutbox(ctx, 100, nil)
-		if err != nil || len(pending) < 3 {
-			t.Fatalf("expected >=3 pending outbox events, got %d err=%v", len(pending), err)
+		// 1. Outbox: relay 2 events, leave rest unsent; PruneSentOutbox with limit=1 deletes 1 delivered row and preserves unsent rows.
+		pending := listPendingCatalogOutbox(t, repo)
+		if len(pending) < 3 {
+			t.Fatalf("expected >=3 pending outbox events, got %d", len(pending))
 		}
-		for _, ev := range pending[:2] {
-			if err := repo.ConfirmOutbox(ctx, ev.ID); err != nil {
-				t.Fatal(err)
-			}
+		relayed := relayCatalogOutbox(t, repo, 2)
+		if len(relayed) != 2 {
+			t.Fatalf("expected 2 relayed outbox events, got %d", len(relayed))
 		}
 		if _, err := repo.PruneSentOutbox(ctx, time.Time{}, 10); !errors.Is(err, c.ErrInput) {
 			t.Fatalf("expected ErrInput on zero cutoff, got %v", err)
@@ -126,14 +125,14 @@ func TestBoundedPruningAndInputValidation(t *testing.T) {
 		if err != nil || deletedOutbox != 1 {
 			t.Fatalf("PruneSentOutbox limit=1 deleted %d err=%v, want 1", deletedOutbox, err)
 		}
-		stillPending, err := repo.PendingOutbox(ctx, 100, nil)
-		if err != nil || len(stillPending) != len(pending)-2 {
-			t.Fatalf("PruneSentOutbox touched unsent rows: got %d want %d err=%v", len(stillPending), len(pending)-2, err)
+		stillPending := listPendingCatalogOutbox(t, repo)
+		if len(stillPending) != len(pending)-2 {
+			t.Fatalf("PruneSentOutbox touched unsent rows: got %d want %d", len(stillPending), len(pending)-2)
 		}
-
-		for i, want := range pending[2:] {
-			if stillPending[i].ID != want.ID {
-				t.Fatalf("unsent event changed: got %s, want %s", stillPending[i].ID, want.ID)
+		relayedIDs := map[string]bool{relayed[0].ID: true, relayed[1].ID: true}
+		for _, ev := range stillPending {
+			if relayedIDs[ev.ID] {
+				t.Fatalf("relayed event %q still pending", ev.ID)
 			}
 		}
 
@@ -193,25 +192,25 @@ func TestBoundedPruningAndInputValidation(t *testing.T) {
 
 func TestMigrateLegacyMaintenanceReplayExpiration(t *testing.T) {
 	repo, db := database(t)
-	if _, err := db.Exec(`ALTER TABLE catalog.replays DROP COLUMN expires_at`); err != nil {
+	if _, err := db.Exec(context.Background(), `ALTER TABLE catalog.replays DROP COLUMN expires_at; DROP TABLE catalog.goose_db_version, catalog.schema_migration_checksums`); err != nil {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"catalog.corrected.v1", "catalog.merged.v1", "catalog.state_changed.v1", "catalog.imported.v1", "catalog.course_identities.v1", "catalog.enrollments.v1"} {
-		if _, err := db.Exec(`INSERT INTO catalog.audit(id,data,audit_action) VALUES($1,'{}',$1)`, action); err != nil {
+		if _, err := db.Exec(context.Background(), `INSERT INTO catalog.audit(id,data,audit_action) VALUES($1,'{}',$1)`, action); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO catalog.replays(key,data) VALUES($1,'{"Until":"2026-01-01T00:00:00Z"}')`, action); err != nil {
+		if _, err := db.Exec(context.Background(), `INSERT INTO catalog.replays(key,data) VALUES($1,'{"Until":"2026-01-01T00:00:00Z"}')`, action); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(postgres.Schema); err != nil {
+	if err := postgres.Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := repo.PruneReplays(context.Background(), time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), 10); err != nil || n != 3 {
 		t.Fatal("expected three expired maintenance receipts", n, err)
 	}
 	var retained int
-	if err := db.QueryRow(`SELECT count(*) FROM catalog.replays WHERE key IN ('catalog.imported.v1','catalog.course_identities.v1','catalog.enrollments.v1') AND expires_at IS NULL`).Scan(&retained); err != nil || retained != 3 {
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM catalog.replays WHERE key IN ('catalog.imported.v1','catalog.course_identities.v1','catalog.enrollments.v1') AND expires_at IS NULL`).Scan(&retained); err != nil || retained != 3 {
 		t.Fatal(retained, err)
 	}
 }

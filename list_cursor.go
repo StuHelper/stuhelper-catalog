@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 )
@@ -16,21 +18,31 @@ type listCursor[T any] struct {
 	Page     int `json:"page"`
 }
 
-func listCursorCipher(ctx context.Context, repo Repository) (cipher.AEAD, error) {
+func listCursorCipher(ctx context.Context, repo Repository) (cipher.AEAD, []byte, error) {
 	key, err := repo.ListCursorKey(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, ErrUnavailable
+		clear(key)
+		return nil, nil, ErrUnavailable
 	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
+	aead, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, ErrUnavailable
+		clear(key)
+		return nil, nil, ErrUnavailable
 	}
-	return aead, nil
+	return aead, key, nil
+}
+
+func deterministicCursorNonce(key []byte, scope string, data []byte, size int) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("stuhelper:catalog-cursor-nonce\x00"))
+	_, _ = mac.Write([]byte(scope))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write(data)
+	return mac.Sum(nil)[:size]
 }
 
 func openListCursor[T any](ctx context.Context, repo Repository, scope, token string) (listCursor[T], error) {
@@ -45,11 +57,16 @@ func openListCursor[T any](ctx context.Context, repo Repository, scope, token st
 	if err != nil {
 		return cursor, ErrInput
 	}
-	aead, err := listCursorCipher(ctx, repo)
+	aead, key, err := listCursorCipher(ctx, repo)
 	if err != nil {
 		return cursor, err
 	}
-	data, err := aead.Open(nil, nil, encoded, []byte(scope))
+	defer clear(key)
+	nonceSize := aead.NonceSize()
+	if len(encoded) < nonceSize+aead.Overhead() {
+		return cursor, ErrInput
+	}
+	data, err := aead.Open(nil, encoded[:nonceSize], encoded[nonceSize:], []byte(scope))
 	if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Page < 1 || cursor.Page >= maxListPages {
 		return cursor, ErrInput
 	}
@@ -57,13 +74,15 @@ func openListCursor[T any](ctx context.Context, repo Repository, scope, token st
 }
 
 func sealListCursor[T any](ctx context.Context, repo Repository, scope string, cursor listCursor[T]) (string, error) {
-	aead, err := listCursorCipher(ctx, repo)
+	aead, key, err := listCursorCipher(ctx, repo)
 	if err != nil {
 		return "", err
 	}
+	defer clear(key)
 	data, err := json.Marshal(cursor)
 	if err != nil {
 		return "", ErrUnavailable
 	}
-	return base64.RawURLEncoding.EncodeToString(aead.Seal(nil, nil, data, []byte(scope))), nil
+	nonce := deterministicCursorNonce(key, scope, data, aead.NonceSize())
+	return base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, data, []byte(scope))), nil
 }
