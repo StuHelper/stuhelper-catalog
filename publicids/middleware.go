@@ -33,9 +33,9 @@ func (c *Codec) Middleware(next http.Handler) http.Handler {
 		r, scope, err := c.request(r)
 		if err != nil {
 			if errors.Is(err, errReferenceStore) {
-				httpError(w, http.StatusServiceUnavailable, "unavailable")
+				httpError(w, origReq, http.StatusServiceUnavailable, "unavailable")
 			} else {
-				httpError(w, http.StatusBadRequest, "invalid_input")
+				httpError(w, origReq, http.StatusBadRequest, "invalid_input")
 			}
 			return
 		}
@@ -86,6 +86,10 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 	for field, values := range query {
 		for i, value := range values {
 			switch {
+			case favoriteList && field == "target_ids":
+				if catalogKind(query.Get("kind")) {
+					values[i], err = c.internalID(value)
+				}
 			case requestCursor(field, scope):
 				values[i], err = c.internalCursor(scope, value)
 			case referenceField(field) || (field == "after" && scope == "/api/v1/catalog/me/enrollments"):
@@ -163,6 +167,8 @@ func requestCursor(field, scope string) bool {
 	}
 	switch scope {
 	case "/api/v1/catalog/me/enrollments",
+		"/api/v1/verification/teacher-credentials",
+		"/api/v1/admin/verification/teacher-credentials",
 		"/api/v1/reviews/me/drafts",
 		"/api/v1/reviews/me/votes",
 		"/api/v1/moderation/tasks":
@@ -392,7 +398,7 @@ func (w *publicResponse) WriteHeader(status int) {
 			w.Header().Del("Location")
 			w.Header().Del("Content-Location")
 			w.Header().Del("ETag")
-			httpError(w.ResponseWriter, http.StatusServiceUnavailable, "unavailable")
+			httpError(w.ResponseWriter, w.req, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
 		w.ResponseWriter.WriteHeader(status)
@@ -474,7 +480,7 @@ func (w *publicResponse) finish() {
 		w.Header().Del("Location")
 		w.Header().Del("Content-Location")
 		w.Header().Del("ETag")
-		httpError(w.ResponseWriter, http.StatusServiceUnavailable, "unavailable")
+		httpError(w.ResponseWriter, w.req, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
 	upstreamETag := w.Header().Get("ETag")
@@ -513,9 +519,6 @@ func (w *publicResponse) finish() {
 	}
 }
 
-func httpError(w http.ResponseWriter, status int, code string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code})
+func httpError(w http.ResponseWriter, r *http.Request, status int, code string) {
+	transport.WriteProblemJSON(w, r, status, map[string]string{"code": code})
 }

@@ -15,14 +15,14 @@ func (h Handler) filterOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	for key := range r.URL.Query() {
 		if key != "kind" && key != "school_id" {
-			respond(w, nil, c.ErrInput)
+			respond(w, r, nil, c.ErrInput)
 			return
 		}
 	}
 	var school string
 	payload, e := h.Service.ReadFilterOptionsEncoded(c.WithResolvedSchool(r.Context(), &school), p, r.URL.Query().Get("kind"), r.URL.Query().Get("school_id"))
 	if e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	transport.RespondConditionalBytes(w, r, "catalog/filter-options:"+p.Subject+":"+school+":"+r.URL.RawQuery, false, payload)
@@ -36,7 +36,7 @@ func (h Handler) teacherRefreshRoutes(m *http.ServeMux) {
 			return
 		}
 		v, e := h.Service.TeacherRefreshStatus(r.Context(), p, r.PathValue("school_id"))
-		respond(w, v, e)
+		respondPrivate(w, r, v, e)
 	})
 	m.HandleFunc("POST "+root+"/refresh", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -47,12 +47,12 @@ func (h Handler) teacherRefreshRoutes(m *http.ServeMux) {
 			Mode string `json:"mode"`
 		}
 		if e := decode(w, r, &in); e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		v, e := h.Service.QueueTeacherRefresh(r.Context(), p, r.PathValue("school_id"), in.Mode, "manual", r.Header.Get("Idempotency-Key"))
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -66,7 +66,7 @@ func (h Handler) teacherRefreshRoutes(m *http.ServeMux) {
 		}
 		n, e := limit(r)
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		q := r.URL.Query()
@@ -77,6 +77,6 @@ func (h Handler) teacherRefreshRoutes(m *http.ServeMux) {
 			After:    q.Get("after"),
 			Limit:    n,
 		})
-		respond(w, v, e)
+		respondPrivate(w, r, v, e)
 	})
 }

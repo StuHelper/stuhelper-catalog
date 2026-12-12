@@ -40,7 +40,7 @@ func (h Handler) Routes() http.Handler {
 			return
 		}
 		v, e := h.Service.MyReferences(r.Context(), p, strings.Split(r.URL.Query().Get("ids"), ","))
-		respond(w, v, e)
+		respond(w, r, v, e)
 	})
 	m.HandleFunc("GET /api/v1/catalog/objects/lookup", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := h.principal(w, r)
@@ -50,7 +50,7 @@ func (h Handler) Routes() http.Handler {
 		var school string
 		payload, e := h.Service.ReadLookupEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, strings.Split(r.URL.Query().Get("ids"), ","))
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		transport.RespondConditionalBytes(w, r, "catalog/objects/lookup:"+p.Subject+":"+school+":"+r.URL.RawQuery, false, payload)
@@ -62,19 +62,19 @@ func (h Handler) Routes() http.Handler {
 		}
 		includeHomepage, e := teacherHomepageRequested(r)
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		if includeHomepage {
 			w.Header().Set("Cache-Control", "private, no-store")
 			v, e := h.Service.ReadSummaryWithTeacherHomepage(r.Context(), p, r.PathValue("id"))
-			respond(w, v, e)
+			respond(w, r, v, e)
 			return
 		}
 		var school string
 		payload, e := h.Service.ReadSummaryEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		transport.RespondConditionalBytes(w, r, "catalog/objects/summary:"+p.Subject+":"+school+":"+r.PathValue("id"), false, payload)
@@ -86,19 +86,19 @@ func (h Handler) Routes() http.Handler {
 		}
 		includeHomepage, e := teacherHomepageRequested(r)
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		if includeHomepage {
 			w.Header().Set("Cache-Control", "private, no-store")
 			v, e := h.Service.ReadWithTeacherHomepage(r.Context(), p, r.PathValue("id"))
-			respond(w, v, e)
+			respond(w, r, v, e)
 			return
 		}
 		var school string
 		payload, e := h.Service.ReadEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, r.PathValue("id"))
 		if e != nil {
-			respond(w, nil, e)
+			respond(w, r, nil, e)
 			return
 		}
 		transport.RespondConditionalBytes(w, r, "catalog/objects/detail:"+p.Subject+":"+school+":"+r.PathValue("id"), false, payload)
@@ -112,7 +112,7 @@ func (h Handler) Routes() http.Handler {
 		if r.Method != "GET" && r.Header.Get("Origin") != "" {
 			u, e := url.Parse(r.Header.Get("Origin"))
 			if e != nil || u.Host != r.Host {
-				respond(w, nil, catalog.ErrForbidden)
+				respond(w, r, nil, catalog.ErrForbidden)
 				return
 			}
 		}
@@ -122,6 +122,9 @@ func (h Handler) Routes() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
+		if transport.WriteRouteProblem(w, r, m) {
+			return
+		}
 		m.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -146,8 +149,15 @@ func maintenanceWriteRoute(r *http.Request) bool {
 	}
 }
 
-func respond(w http.ResponseWriter, v any, e error) {
-	w.Header().Set("Content-Type", "application/json")
+func respondPrivate(w http.ResponseWriter, r *http.Request, v any, err error) {
+	if err != nil {
+		respond(w, r, nil, err)
+		return
+	}
+	transport.RespondPrivateJSON(w, r, v)
+}
+
+func respond(w http.ResponseWriter, r *http.Request, v any, e error) {
 	if e != nil {
 		status := 503
 		code := "unavailable"
@@ -160,10 +170,10 @@ func respond(w http.ResponseWriter, v any, e error) {
 				code = item.e.Error()
 			}
 		}
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": code})
+		transport.WriteProblemJSON(w, r, status, map[string]string{"code": code})
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
@@ -202,18 +212,16 @@ func decodeOptionalEmpty(w http.ResponseWriter, r *http.Request) error {
 }
 func (h Handler) principal(w http.ResponseWriter, r *http.Request) (catalog.Principal, bool) {
 	if h.Authenticate == nil {
-		respond(w, nil, catalog.ErrUnavailable)
+		respond(w, r, nil, catalog.ErrUnavailable)
 		return catalog.Principal{}, false
 	}
 	p, e := h.Authenticate(r)
 	if e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return p, false
 	}
 	if p.Subject == "" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(401)
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": "unauthenticated"})
+		respond(w, r, nil, catalog.ErrUnauthenticated)
 		return p, false
 	}
 	return p, true
@@ -258,17 +266,17 @@ func (h Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, e := readFilter(r)
 	if e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	if filter.IncludeInactive {
-		respond(w, nil, catalog.ErrInput)
+		respond(w, r, nil, catalog.ErrInput)
 		return
 	}
 	var school string
 	payload, e := h.Service.ReadListEncoded(catalog.WithResolvedSchool(r.Context(), &school), p, filter)
 	if e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	transport.RespondConditionalBytes(w, r, "catalog/objects:"+p.Subject+":"+school+":"+r.URL.RawQuery, false, payload)
@@ -280,11 +288,11 @@ func (h Handler) importData(w http.ResponseWriter, r *http.Request) {
 	}
 	var in catalog.Import
 	if e := decode(w, r, &in); e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	v, e := h.Service.Import(r.Context(), p, r.Header.Get("Idempotency-Key"), in)
-	respond(w, v, e)
+	respond(w, r, v, e)
 }
 func (h Handler) correct(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.principal(w, r)
@@ -293,11 +301,11 @@ func (h Handler) correct(w http.ResponseWriter, r *http.Request) {
 	}
 	var in catalog.Correction
 	if e := decode(w, r, &in); e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	v, e := h.Service.Correct(r.Context(), p, r.PathValue("id"), r.Header.Get("Idempotency-Key"), in)
-	respond(w, v, e)
+	respond(w, r, v, e)
 }
 func (h Handler) enrollments(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.principal(w, r)
@@ -306,18 +314,18 @@ func (h Handler) enrollments(w http.ResponseWriter, r *http.Request) {
 	}
 	n, e := limit(r)
 	if e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	q := r.URL.Query()
 	includeOrder, e := boolQuery(r, "include_term_order")
 	if e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	projectSports, e := boolQuery(r, "project_sports")
 	if e != nil {
-		respond(w, nil, e)
+		respond(w, r, nil, e)
 		return
 	}
 	read := h.Service.MyEnrollments
@@ -330,7 +338,7 @@ func (h Handler) enrollments(w http.ResponseWriter, r *http.Request) {
 			v[i].TermOrderKey = nil
 		}
 	}
-	respond(w, v, e)
+	respond(w, r, v, e)
 }
 
 func boolQuery(r *http.Request, name string) (bool, error) {

@@ -331,9 +331,7 @@ func TestDirectoryListPoolDeadlineReturnsUnavailable(t *testing.T) {
 	defer cancel()
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/catalog/objects?kind=course&limit=20", nil).WithContext(ctx))
-	if rr.Code != 503 || rr.Body.String() != "{\"code\":\"unavailable\"}\n" {
-		t.Fatalf("pool deadline response changed: %d %s", rr.Code, rr.Body.String())
-	}
+	assertCatalogProblem(t, rr, 503, "unavailable")
 	if db.Stat().EmptyAcquireCount() == 0 && db.Stat().CanceledAcquireCount() == 0 {
 		t.Fatal("test did not reach the pool queue")
 	}
@@ -369,5 +367,17 @@ func TestDirectorySearchPrefixFallsBackWithoutLosingPagination(t *testing.T) {
 	frequent, err := s.List(ctx, c.Filter{Kind: "course", Query: "filler", Limit: 20})
 	if err != nil || len(frequent.Items) != 20 || frequent.Items[0].ID != "prefix-019" || frequent.Next != "prefix-038" {
 		t.Fatalf("prefix changed ordering: %+v %v", frequent, err)
+	}
+}
+
+func assertCatalogProblem(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	var failure map[string]any
+	id := w.Header().Get("X-Request-ID")
+	if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != status || len(failure) != 5 ||
+		failure["code"] != code || failure["status"] != float64(status) || failure["type"] != "about:blank" ||
+		failure["title"] != http.StatusText(status) || id == "" || failure["request_id"] != id ||
+		w.Header().Get("Content-Type") != "application/problem+json" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("ETag") != "" {
+		t.Fatalf("unexpected error fields or disclosed data, status %d, code %s", w.Code, code)
 	}
 }

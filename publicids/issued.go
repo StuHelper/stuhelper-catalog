@@ -241,7 +241,13 @@ func queryReferences(scope string, query url.Values, transform referenceTransfor
 			continue
 		}
 		for i, value := range values {
-			mapped, err := mapList(value, transform)
+			var mapped string
+			var err error
+			if field == "target_ids" && scope == "/api/v1/favorites/items" {
+				mapped, err = transform(value)
+			} else {
+				mapped, err = mapList(value, transform)
+			}
 			if err != nil {
 				return err
 			}

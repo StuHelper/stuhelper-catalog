@@ -16,7 +16,7 @@ func (h Handler) readTeacherHomepageMedia(w http.ResponseWriter, r *http.Request
 	}
 	out, err := h.Service.ReadTeacherHomepageMedia(r.Context(), p, r.PathValue("id"))
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -42,13 +42,13 @@ func (h Handler) teacherHomepageBodyImage(downloads chan struct{}) http.HandlerF
 			case downloads <- struct{}{}:
 				defer func() { <-downloads }()
 			case <-r.Context().Done():
-				respond(w, nil, catalog.ErrUnavailable)
+				respond(w, r, nil, catalog.ErrUnavailable)
 				return
 			}
 		}
 		image, err := h.Service.ReadTeacherHomepageBodyImage(r.Context(), p, r.PathValue("id"), r.PathValue("image_id"), loadBytes)
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, r, nil, err)
 			return
 		}
 		if h.ImageRedirect != nil {

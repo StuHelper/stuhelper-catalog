@@ -58,11 +58,11 @@ func (h Handler) listMyTeacherHomepageRequests(w http.ResponseWriter, r *http.Re
 	}
 	in, err := parseTeacherHomepageRequestQuery(r, false)
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	out, err := h.Service.ListMyTeacherHomepageRequests(r.Context(), p, r.PathValue("id"), in)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h Handler) submitTeacherHomepageRequest(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +81,7 @@ func (h Handler) submitTeacherHomepageRequest(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if len(r.Header.Values("Idempotency-Key")) != 1 {
-		respond(w, nil, catalog.ErrInput)
+		respond(w, r, nil, catalog.ErrInput)
 		return
 	}
 	in := catalog.TeacherHomepageRequestInput{Kind: body.Kind, Field: body.Field, Message: body.Message}
@@ -89,12 +89,12 @@ func (h Handler) submitTeacherHomepageRequest(w http.ResponseWriter, r *http.Req
 		data := json.NewDecoder(bytes.NewReader(body.Value))
 		data.DisallowUnknownFields()
 		if data.Decode(&in.Value) != nil || in.Value == nil {
-			respond(w, nil, catalog.ErrInput)
+			respond(w, r, nil, catalog.ErrInput)
 			return
 		}
 	}
 	out, err := h.Service.SubmitTeacherHomepageRequest(r.Context(), p, r.PathValue("id"), r.Header.Get("Idempotency-Key"), in)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h Handler) getMyTeacherHomepageRequest(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +104,7 @@ func (h Handler) getMyTeacherHomepageRequest(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	out, err := h.Service.GetMyTeacherHomepageRequest(r.Context(), p, r.PathValue("request_id"))
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h Handler) listTeacherHomepageRequests(w http.ResponseWriter, r *http.Request) {
@@ -115,11 +115,11 @@ func (h Handler) listTeacherHomepageRequests(w http.ResponseWriter, r *http.Requ
 	}
 	in, err := parseTeacherHomepageRequestQuery(r, true)
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	out, err := h.Service.ListTeacherHomepageRequests(r.Context(), p, r.PathValue("school_id"), in)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h Handler) getTeacherHomepageRequest(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +129,7 @@ func (h Handler) getTeacherHomepageRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	out, err := h.Service.GetTeacherHomepageRequest(r.Context(), p, r.PathValue("school_id"), r.PathValue("request_id"))
-	respond(w, out, err)
+	respond(w, r, out, err)
 }
 
 func (h Handler) resolveTeacherHomepageRequest(w http.ResponseWriter, r *http.Request) {
@@ -144,20 +144,20 @@ func (h Handler) resolveTeacherHomepageRequest(w http.ResponseWriter, r *http.Re
 		ExpectedHomepageRevision json.RawMessage `json:"expected_homepage_revision"`
 	}
 	if err := decode(w, r, &body); err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	if len(r.Header.Values("Idempotency-Key")) != 1 {
-		respond(w, nil, catalog.ErrInput)
+		respond(w, r, nil, catalog.ErrInput)
 		return
 	}
 	in := catalog.TeacherHomepageRequestDecisionInput{Action: body.Action, ExpectedRevision: body.ExpectedRevision}
 	if len(body.ExpectedHomepageRevision) != 0 {
 		if json.Unmarshal(body.ExpectedHomepageRevision, &in.ExpectedHomepageRevision) != nil || in.ExpectedHomepageRevision == nil {
-			respond(w, nil, catalog.ErrInput)
+			respond(w, r, nil, catalog.ErrInput)
 			return
 		}
 	}
 	out, err := h.Service.ResolveTeacherHomepageRequest(r.Context(), p, r.PathValue("school_id"), r.PathValue("request_id"), r.Header.Get("Idempotency-Key"), in)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }

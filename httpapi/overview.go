@@ -53,28 +53,28 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 		}
 		filter, err := readFilter(req)
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, req, nil, err)
 			return
 		}
 		q := req.URL.Query()
 		deptIDs, err := readDirectoryIDList(q, "department_ids")
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, req, nil, err)
 			return
 		}
 		catIDs, err := readDirectoryIDList(q, "category_ids")
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, req, nil, err)
 			return
 		}
 		creditsMin, err := readDirectoryCredits(q, "credits_min")
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, req, nil, err)
 			return
 		}
 		creditsMax, err := readDirectoryCredits(q, "credits_max")
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, req, nil, err)
 			return
 		}
 		var school string
@@ -87,7 +87,7 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			Sort:          q.Get("sort"),
 		})
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, req, nil, err)
 			return
 		}
 		transport.RespondConditionalBytes(w, req, "catalog/directory:"+p.Subject+":"+school+":"+req.URL.RawQuery, false, payload)
@@ -98,11 +98,11 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			return
 		}
 		if len(req.URL.Query()) != 0 {
-			respond(w, nil, c.ErrInput)
+			respond(w, req, nil, c.ErrInput)
 			return
 		}
 		v, err := h.Service.MyRecentCourses(req.Context(), p)
-		respond(w, v, err)
+		respond(w, req, v, err)
 	})
 	m.HandleFunc("PUT /api/v1/catalog/me/recent-courses/{id}", func(w http.ResponseWriter, req *http.Request) {
 		p, ok := h.principal(w, req)
@@ -110,15 +110,15 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			return
 		}
 		if len(req.URL.Query()) != 0 {
-			respond(w, nil, c.ErrInput)
+			respond(w, req, nil, c.ErrInput)
 			return
 		}
 		if err := decodeOptionalEmpty(w, req); err != nil {
-			respond(w, nil, err)
+			respond(w, req, nil, err)
 			return
 		}
 		err := h.Service.RecordRecentCourse(req.Context(), p, req.PathValue("id"))
-		respond(w, map[string]bool{"recorded": err == nil}, err)
+		respond(w, req, map[string]bool{"recorded": err == nil}, err)
 	})
 	m.HandleFunc("DELETE /api/v1/catalog/me/recent-courses", func(w http.ResponseWriter, req *http.Request) {
 		p, ok := h.principal(w, req)
@@ -126,11 +126,11 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			return
 		}
 		if len(req.URL.Query()) != 0 {
-			respond(w, nil, c.ErrInput)
+			respond(w, req, nil, c.ErrInput)
 			return
 		}
 		err := h.Service.ClearRecentCourses(req.Context(), p)
-		respond(w, map[string]bool{"cleared": err == nil}, err)
+		respond(w, req, map[string]bool{"cleared": err == nil}, err)
 	})
 	m.HandleFunc("GET /api/v1/catalog/me/next-class-day", func(w http.ResponseWriter, req *http.Request) {
 		p, ok := h.principal(w, req)
@@ -138,10 +138,10 @@ func (h Handler) overviewRoutes(m *http.ServeMux) {
 			return
 		}
 		if len(req.URL.Query()) != 0 {
-			respond(w, nil, c.ErrInput)
+			respond(w, req, nil, c.ErrInput)
 			return
 		}
 		v, err := h.Service.MyNextClassDay(req.Context(), p)
-		respond(w, v, err)
+		respond(w, req, v, err)
 	})
 }

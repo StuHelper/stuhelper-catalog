@@ -10,6 +10,7 @@ import (
 
 	c "github.com/StuHelper/stuhelper-catalog"
 	"github.com/StuHelper/stuhelper-catalog/postgres/internal/db"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -39,26 +40,37 @@ type directoryCacheEntry struct {
 	selection *directorySelection
 	revision  int64
 	bytes     int
-	used      uint64
 	expires   time.Time
 }
 type directoryCache struct {
 	mu                      sync.Mutex
-	pinned                  map[string]directoryCacheEntry
-	entries                 map[string]directoryCacheEntry
+	pinned                  *simplelru.LRU[string, directoryCacheEntry]
+	entries                 *simplelru.LRU[string, directoryCacheEntry]
 	building                map[string]chan struct{}
-	used                    uint64
 	bytes                   int
+	pinnedBytes             int
 	hits, misses, evictions uint64
 }
 
 func (r *Repository) directoryCache() *directoryCache {
 	r.directoryOnce.Do(func() {
-		r.directoryData = &directoryCache{
-			pinned:   map[string]directoryCacheEntry{},
-			entries:  map[string]directoryCacheEntry{},
-			building: map[string]chan struct{}{},
+		cache := &directoryCache{building: make(map[string]chan struct{})}
+		makePool := func(limit int, pin bool) *simplelru.LRU[string, directoryCacheEntry] {
+			pool, err := simplelru.NewLRU(limit, func(_ string, entry directoryCacheEntry) {
+				cache.bytes -= entry.bytes
+				if pin {
+					cache.pinnedBytes -= entry.bytes
+				}
+				cache.evictions++
+			})
+			if err != nil {
+				panic(err)
+			}
+			return pool
 		}
+		cache.entries = makePool(directoryCacheEntries, false)
+		cache.pinned = makePool(directoryPinnedEntries, true)
+		r.directoryData = cache
 	})
 	return r.directoryData
 }
@@ -66,7 +78,7 @@ func (r *Repository) directoryCache() *directoryCache {
 func (r *Repository) DirectoryCacheMetrics() c.DirectoryCacheMetrics {
 	cache := r.directoryCache()
 	cache.mu.Lock()
-	entries := len(cache.pinned) + len(cache.entries)
+	entries := cache.pinned.Len() + cache.entries.Len()
 	bytes := cache.bytes
 	defer cache.mu.Unlock()
 	return c.DirectoryCacheMetrics{
@@ -124,23 +136,6 @@ func (r *Repository) OperationalMetrics(ctx context.Context, now time.Time) (c.O
 	return out, nil
 }
 
-func (cache *directoryCache) evictOldest(pool map[string]directoryCacheEntry) bool {
-	oldestKey := ""
-	var oldest uint64
-	for k, entry := range pool {
-		if oldestKey == "" || entry.used < oldest {
-			oldestKey, oldest = k, entry.used
-		}
-	}
-	if oldestKey == "" {
-		return false
-	}
-	cache.bytes -= pool[oldestKey].bytes
-	delete(pool, oldestKey)
-	cache.evictions++
-	return true
-}
-
 func (cache *directoryCache) get(ctx context.Context, key string, revision int64, pin bool, build func() (*directorySelection, int, error)) (*directorySelection, error) {
 	if cache == nil {
 		value, _, err := build()
@@ -148,14 +143,12 @@ func (cache *directoryCache) get(ctx context.Context, key string, revision int64
 	}
 	for {
 		cache.mu.Lock()
-		cache.used++
 		pool := cache.entries
 		if pin {
 			pool = cache.pinned
 		}
-		if entry, ok := pool[key]; ok && entry.revision == revision && time.Now().Before(entry.expires) {
-			entry.used = cache.used
-			pool[key] = entry
+		if entry, ok := pool.Peek(key); ok && entry.revision == revision && time.Now().Before(entry.expires) {
+			pool.Get(key)
 			cache.hits++
 			cache.mu.Unlock()
 			return entry.selection, nil
@@ -173,49 +166,52 @@ func (cache *directoryCache) get(ctx context.Context, key string, revision int64
 		cache.building[key] = ready
 		cache.misses++
 		cache.mu.Unlock()
+		// A builder uses its caller's transaction. Waiters recheck their own
+		// revision after wakeup and can abandon the wait independently.
+		defer func() {
+			cache.mu.Lock()
+			delete(cache.building, key)
+			close(ready)
+			cache.mu.Unlock()
+		}()
 		value, size, err := build()
-		cache.mu.Lock()
 		if err == nil && size <= directoryCacheBytes {
-			pool := cache.entries
-			if pin {
-				pool = cache.pinned
-			}
-			old, exists := pool[key]
-			// A slow transaction cannot replace a newer committed generation.
-			if !exists || old.revision <= revision {
-				if exists {
-					cache.bytes -= old.bytes
-					delete(pool, key)
-				}
-				if pin {
-					for cache.bytes+size > directoryCacheBytes && cache.evictOldest(cache.entries) {
-					}
-					for len(cache.pinned) >= directoryPinnedEntries || cache.bytes+size > directoryCacheBytes {
-						if !cache.evictOldest(cache.pinned) {
-							break
-						}
-					}
-					cache.used++
-					cache.pinned[key] = directoryCacheEntry{value, revision, size, cache.used, time.Now().Add(5 * time.Minute)}
-					cache.bytes += size
-				} else {
-					for len(cache.entries) >= directoryCacheEntries || cache.bytes+size > directoryCacheBytes {
-						if !cache.evictOldest(cache.entries) {
-							break
-						}
-					}
-					if len(cache.entries) < directoryCacheEntries && cache.bytes+size <= directoryCacheBytes {
-						cache.used++
-						cache.entries[key] = directoryCacheEntry{value, revision, size, cache.used, time.Now().Add(5 * time.Minute)}
-						cache.bytes += size
-					}
-				}
-			}
+			cache.store(key, pin, directoryCacheEntry{value, revision, size, time.Now().Add(5 * time.Minute)})
 		}
-		delete(cache.building, key)
-		close(ready)
-		cache.mu.Unlock()
 		return value, err
+	}
+}
+
+func (cache *directoryCache) store(key string, pin bool, entry directoryCacheEntry) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	pool := cache.entries
+	if pin {
+		pool = cache.pinned
+	}
+	// Updating an existing key does not run the LRU eviction callback.
+	previous, exists := pool.Peek(key)
+	if exists && previous.revision > entry.revision {
+		return
+	}
+	if !pin && cache.pinnedBytes+entry.bytes > directoryCacheBytes {
+		return
+	}
+	if exists {
+		cache.bytes -= previous.bytes
+	}
+	if pin {
+		cache.pinnedBytes += entry.bytes - previous.bytes
+	}
+	pool.Add(key, entry)
+	cache.bytes += entry.bytes
+	// Filtered pages make room for unfiltered pages, never the reverse.
+	for cache.bytes > directoryCacheBytes {
+		if cache.entries.Len() > 0 {
+			cache.entries.RemoveOldest()
+		} else {
+			cache.pinned.RemoveOldest()
+		}
 	}
 }
 
