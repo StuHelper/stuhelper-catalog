@@ -60,10 +60,7 @@ func TestTeachingDetailsHiddenAcrossPublicReads(t *testing.T) {
 					t.Fatalf("%s as %s: status %d want %d: %s", path, user, w.Code, status, w.Body.String())
 				}
 				if status != 200 {
-					var failure map[string]string
-					if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || len(failure) != 1 || failure["code"] != map[int]string{401: "unauthenticated", 403: "forbidden", 404: "not_found"}[status] {
-						t.Fatalf("denied response disclosed data: %s", w.Body.String())
-					}
+					assertCatalogProblem(t, w, status, map[int]string{401: "unauthenticated", 403: "forbidden", 404: "not_found"}[status])
 				}
 				return w.Body.Bytes()
 			}

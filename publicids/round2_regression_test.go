@@ -40,6 +40,8 @@ func TestMiddlewarePreservesUnchangedJSONRawArrayCursorsAndNonJSON304(t *testing
 
 	t.Run("non-wrapped after cursors pass through without 400", func(t *testing.T) {
 		for _, path := range []string{
+			"/api/v1/verification/teacher-credentials?after=2026-12-11T00:00:00Z%7Ccredential-one",
+			"/api/v1/admin/verification/teacher-credentials?after=2026-12-11T00:00:00Z%7Ccredential-two",
 			"/api/v1/reviews/me/drafts?after=draft-raw-id-1",
 			"/api/v1/reviews/me/votes?after=vote-public-code-1",
 			"/api/v1/moderation/tasks?after=2026-12-11T00:00:00Z_task-1",

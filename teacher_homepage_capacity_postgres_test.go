@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	c "github.com/StuHelper/stuhelper-catalog"
+	"github.com/StuHelper/stuhelper-platform/transport"
 )
 
 func homepageTextRules(group string, count int) []c.TeacherHomepageFieldRule {
@@ -37,7 +38,7 @@ func TestTeacherHomepageControlsPostgresRejectsOverrideCapacity(t *testing.T) {
 		t.Helper()
 		body := fmt.Sprintf(`{"expected_revision":0,"page_visibility":"visible","rules":%s}`, homepageRulesJSON(t, rules))
 		response := homepageCall(t, h, http.MethodPut, homepageControls, homepageAdmin, key, body, http.StatusConflict)
-		if code := homepageDecode[map[string]string](t, response)["code"]; code != "teacher_homepage_capacity_exceeded" {
+		if code := homepageDecode[transport.ProblemDetails](t, response).Code; code != "teacher_homepage_capacity_exceeded" {
 			t.Fatalf("expected the capacity code, got %q", code)
 		}
 	}
@@ -89,7 +90,7 @@ func TestTeacherHomepageRequestsPostgresRejectsApprovalBeyondOverrideCapacity(t 
 	path := homepageAdminRequests + "/" + request.ID
 	body := fmt.Sprintf(`{"action":"approve","expected_revision":1,"expected_homepage_revision":%d}`, revision)
 	response := homepageCall(t, h, http.MethodPut, path+"/decision", homepageAdmin, "approve-section", body, http.StatusConflict)
-	if code := homepageDecode[map[string]string](t, response)["code"]; code != "teacher_homepage_capacity_exceeded" {
+	if code := homepageDecode[transport.ProblemDetails](t, response).Code; code != "teacher_homepage_capacity_exceeded" {
 		t.Fatalf("expected the capacity code, got %q", code)
 	}
 	homepageAssertPending(t, homepageCall(t, h, http.MethodGet, path, homepageAdmin, "", "", http.StatusOK))

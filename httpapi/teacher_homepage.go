@@ -45,7 +45,7 @@ func (h Handler) teacherHomepagePhoto(w http.ResponseWriter, r *http.Request) {
 	if h.ImageRedirect != nil {
 		key, err := h.Service.TeacherPhotoForDelivery(r.Context(), p, r.PathValue("id"), r.PathValue("photo_id"))
 		if err != nil {
-			respond(w, nil, err)
+			respond(w, r, nil, err)
 			return
 		}
 		h.redirectTeacherImage(w, r, p, key)
@@ -53,7 +53,7 @@ func (h Handler) teacherHomepagePhoto(w http.ResponseWriter, r *http.Request) {
 	}
 	photo, err := h.Service.ReadTeacherHomepagePhoto(r.Context(), p, r.PathValue("id"), r.PathValue("photo_id"))
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	writeTeacherHomepagePhoto(w, r, photo)
@@ -86,33 +86,31 @@ func teacherHomepageReviewQuery(r *http.Request) (catalog.TeacherReviewQuery, er
 }
 
 func (h Handler) teacherHomepageReviewSites(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
 	p, ok := h.principal(w, r)
 	if !ok {
 		return
 	}
 	query, err := teacherHomepageReviewQuery(r)
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	out, err := h.Service.ReadTeacherSiteReviews(r.Context(), p, query)
-	respond(w, out, err)
+	respondPrivate(w, r, out, err)
 }
 
 func (h Handler) teacherHomepageReviewTeachers(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
 	p, ok := h.principal(w, r)
 	if !ok {
 		return
 	}
 	query, err := teacherHomepageReviewQuery(r)
 	if err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	out, err := h.Service.ReadTeacherReviews(r.Context(), p, query)
-	respond(w, out, err)
+	respondPrivate(w, r, out, err)
 }
 
 func (h Handler) teacherHomepageDecision(w http.ResponseWriter, r *http.Request) {
@@ -127,16 +125,16 @@ func (h Handler) teacherHomepageDecision(w http.ResponseWriter, r *http.Request)
 		ExpectedRevision *int64          `json:"expected_revision"`
 	}
 	if err := decode(w, r, &body); err != nil {
-		respond(w, nil, err)
+		respond(w, r, nil, err)
 		return
 	}
 	in := catalog.TeacherSiteDecisionInput{Action: body.Action, ExpectedRevision: body.ExpectedRevision}
 	if len(body.TeacherID) > 0 {
 		if body.Action != "bind" || json.Unmarshal(body.TeacherID, &in.TeacherID) != nil {
-			respond(w, nil, catalog.ErrInput)
+			respond(w, r, nil, catalog.ErrInput)
 			return
 		}
 	}
 	out, err := h.Service.SetTeacherSiteDecision(r.Context(), p, r.PathValue("school_id"), r.PathValue("site_id"), r.Header.Get("Idempotency-Key"), in)
-	respond(w, out, err)
+	respond(w, r, out, err)
 }

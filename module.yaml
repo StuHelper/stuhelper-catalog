@@ -385,6 +385,7 @@ scenario_tests:
   CAT-PROJECTION-05:
     - projection_performance_test.go#TestDirectoryProjectionProductionScaleBeforeAfter
   CAT-ADDRESS-01:
+    - http_cache_policy_test.go#TestCatalogHTTPProblemsAndPublicIDFailures
     - address_test.go#TestPublicAddressesKeepAliasesAndRequireAdmission
     - address_test.go#TestAddressMigrationConcurrentTeacherReservations
     - address_test.go#TestProjectedAddressesPublishWithCompletedSourceImport
@@ -397,6 +398,7 @@ scenario_tests:
   SQL-SAFETY-01:
     - postgres/standards_test.go#TestCatalogDynamicQuerySQLSafety
   CACHE-L3-ETAG-01:
+    - http_cache_policy_test.go#TestCatalogAdminConditionalReadsRecheckPermission
     - postgres/directory_cache_test.go#TestDirectoryCacheReleasesFailedBuilder
     - postgres/directory_cache_test.go#TestDirectoryCacheHonorsPinnedBudgetAndNewerRevision
     - cache_etag_test.go#TestCatalogFilterOptionsL3CacheAndConditionalETag304

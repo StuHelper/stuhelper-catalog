@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/StuHelper/stuhelper-platform/transport"
 )
 
 func TestTeacherHomepageInputSizeAndJSONErrors(t *testing.T) {
@@ -40,8 +42,9 @@ func TestTeacherHomepageInputSizeAndJSONErrors(t *testing.T) {
 				t.Fatalf("decode allowed = %v, status = %d, want %v and %d", ok, w.Code, tc.allowed, tc.status)
 			}
 			if !tc.allowed {
-				var response map[string]string
-				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response["code"] != tc.code {
+				var response transport.ProblemDetails
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Code != tc.code ||
+					response.Status != tc.status || response.RequestID == "" || w.Header().Get("Content-Type") != "application/problem+json" {
 					t.Fatalf("response = %v, err = %v, want %s", response, err, tc.code)
 				}
 			}
