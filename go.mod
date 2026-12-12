@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/Masterminds/squirrel v1.5.4
-	github.com/StuHelper/stuhelper-platform v0.1.1-0.20261211132205-cb10f1341b07
+	github.com/StuHelper/stuhelper-platform v0.1.1-0.20261212120150-64f31cacb0b4
 	github.com/exaring/otelpgx v0.14.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/oapi-codegen/runtime v1.9.1

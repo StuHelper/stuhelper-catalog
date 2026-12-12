@@ -75,6 +75,7 @@ scenario_tests:
   GUARD-02:
     - guard_contract_test.go#TestGuardReadContract
   GUARD-03:
+    - encoded_pagination_test.go#TestEncodedPaginationIndependentReaders
     - guard_pagination_test.go#TestGuardCatalogCursorsBoundDepthAndReadScope
     - address_test.go#TestPublicAddressesKeepAliasesAndRequireAdmission
     - address_test.go#TestLegacyNumericTeacherAddressStopsResolvingAfterUpgrade

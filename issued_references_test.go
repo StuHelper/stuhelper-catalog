@@ -147,7 +147,7 @@ func TestIssuedCatalogReferencesProtectManualImportsAndExistingObjects(t *testin
 		modules.HandleFunc("GET /api/v1/favorites/items", func(w http.ResponseWriter, r *http.Request) {
 			expected := "target_ids=course-1,course-2"
 			if r.URL.Query().Get("kind") == "resource" {
-				expected = "target_ids=a,b%2Cc"
+				expected = "target_ids=a,b%2Cc,d%2Ccat-v1%3Abad"
 			}
 			if !strings.Contains(r.URL.RawQuery, expected) {
 				t.Errorf("received %q, want %q", r.URL.RawQuery, expected)
@@ -155,7 +155,7 @@ func TestIssuedCatalogReferencesProtectManualImportsAndExistingObjects(t *testin
 			w.WriteHeader(http.StatusOK)
 		})
 		request(t, http.MethodGet, "/api/v1/favorites/items?kind=course&target_ids="+url.QueryEscape(older.ID)+","+url.QueryEscape(newer.ID), "", http.StatusOK)
-		request(t, http.MethodGet, "/api/v1/favorites/items?kind=resource&target_ids=a,b%2Cc", "", http.StatusOK)
+		request(t, http.MethodGet, "/api/v1/favorites/items?kind=resource&target_ids=a,b%2Cc,d%2Ccat-v1%3Abad", "", http.StatusOK)
 	})
 	if err := postgres.Migrate(ctx, migration); err != nil {
 		t.Fatal(err)

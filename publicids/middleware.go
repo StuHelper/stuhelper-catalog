@@ -86,6 +86,10 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 	for field, values := range query {
 		for i, value := range values {
 			switch {
+			case favoriteList && field == "target_ids":
+				if catalogKind(query.Get("kind")) {
+					values[i], err = c.internalID(value)
+				}
 			case requestCursor(field, scope):
 				values[i], err = c.internalCursor(scope, value)
 			case referenceField(field) || (field == "after" && scope == "/api/v1/catalog/me/enrollments"):
