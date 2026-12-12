@@ -397,4 +397,6 @@ scenario_tests:
   SQL-SAFETY-01:
     - postgres/standards_test.go#TestCatalogDynamicQuerySQLSafety
   CACHE-L3-ETAG-01:
+    - postgres/directory_cache_test.go#TestDirectoryCacheReleasesFailedBuilder
+    - postgres/directory_cache_test.go#TestDirectoryCacheHonorsPinnedBudgetAndNewerRevision
     - cache_etag_test.go#TestCatalogFilterOptionsL3CacheAndConditionalETag304
