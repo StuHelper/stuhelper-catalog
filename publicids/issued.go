@@ -120,7 +120,7 @@ func catalogKind(kind string) bool {
 
 func explicitCatalogField(field string) bool {
 	switch field {
-	case "course_id", "course_ids", "teacher_id", "teacher_ids", "term_id", "term_ids", "category_id", "category_ids", "department_id", "department_ids", "nature_id", "nature_ids", "term_course_id", "term_course_ids", "class_id", "class_ids", "schedule_id", "schedule_ids", "assignment_id", "assignment_ids", "canonical_id", "latest_term_id", "candidate_teacher_ids", "matched_department_id", "auto_teacher_id", "project_course_id", "sports_course_id":
+	case "course_id", "course_ids", "teacher_id", "teacher_ids", "term_id", "term_ids", "department_id", "department_ids", "nature_id", "nature_ids", "term_course_id", "term_course_ids", "class_id", "class_ids", "schedule_id", "schedule_ids", "assignment_id", "assignment_ids", "canonical_id", "latest_term_id", "candidate_teacher_ids", "matched_department_id", "auto_teacher_id", "project_course_id", "sports_course_id":
 		return true
 	}
 	return false
@@ -133,7 +133,16 @@ func catalogReferenceField(scope, field, container string, record map[string]any
 	section, _, _ := strings.Cut(strings.TrimPrefix(scope, "/api/v1/"), "/")
 	kind, _ := record["kind"].(string)
 	source, _ := record["source"].(string)
-	if field == "target_id" {
+	// Resource categories have their own namespace. Only the academic
+	// directory uses catalog category references.
+	switch field {
+	case "category_id", "category_ids":
+		return section == "catalog"
+	case "offering_id":
+		return section == "resources"
+	case "target_ids":
+		return section == "favorites" && catalogKind(kind)
+	case "target_id":
 		return section == "reviews" || source == "catalog" || section == "open-platform" && strings.HasSuffix(scope, "/public_reviews") ||
 			(section == "favorites" || section == "search") && catalogKind(kind) ||
 			section == "catalog" && (strings.HasSuffix(scope, "/merge") || strings.HasSuffix(scope, "/merge-preview") || container == "mappings")
@@ -155,6 +164,11 @@ func catalogReferenceField(scope, field, container string, record map[string]any
 	}
 	if source == "catalog" || section == "catalog" && catalogKind(kind) {
 		return true
+	}
+	// Composer options are catalog references consumed by the next term
+	// selection, teacher lookup and review submission. Draft IDs are local to reviews.
+	if scope == "/api/v1/reviews/compose" {
+		return container == "terms" || container == "teachers"
 	}
 	if section != "catalog" {
 		return container == "target" && catalogKind(kind) && (section == "search" || section == "favorites") ||

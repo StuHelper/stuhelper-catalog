@@ -67,6 +67,13 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	favoriteList := request.URL.Path == "/api/v1/favorites/items" && query.Has("target_ids")
+	if favoriteList {
+		if len(query["target_ids"]) != 1 {
+			return nil, "", errPublicReference
+		}
+		query["target_ids"] = favoriteTargets(request.URL.RawQuery)
+	}
 	if err := c.requestIssued(request.Context(), request.URL, query); err != nil {
 		return nil, "", err
 	}
@@ -89,7 +96,14 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 			}
 		}
 	}
-	if len(query) > 0 {
+	if favoriteList {
+		targets := query["target_ids"]
+		query.Del("target_ids")
+		for i, id := range targets {
+			targets[i] = url.QueryEscape(id)
+		}
+		request.URL.RawQuery = strings.TrimPrefix(query.Encode()+"&target_ids="+strings.Join(targets, ","), "&")
+	} else if len(query) > 0 {
 		request.URL.RawQuery = query.Encode()
 	}
 	// Catalog import creates source identifiers and does not take identifiers
@@ -122,6 +136,22 @@ func (c *Codec) request(r *http.Request) (*http.Request, string, error) {
 		request.Header.Set("Content-Length", strconv.Itoa(len(payload)))
 	}
 	return request, scope, nil
+}
+
+// The favorites API uses a literal comma between targets and %2C inside a
+// target. ParseQuery already validated the escapes, but decoded both alike.
+func favoriteTargets(raw string) []string {
+	for pair := range strings.SplitSeq(raw, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		if name, _ := url.QueryUnescape(key); name == "target_ids" {
+			ids := strings.Split(value, ",")
+			for i, id := range ids {
+				ids[i], _ = url.QueryUnescape(id)
+			}
+			return ids
+		}
+	}
+	return nil
 }
 
 func requestCursor(field, scope string) bool {

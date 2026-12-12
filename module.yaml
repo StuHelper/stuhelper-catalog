@@ -89,6 +89,7 @@ scenario_tests:
   TERMFLOOR-03:
     - termfloor_timetable_test.go#TestTimetableFloorInventoryAndCleanupPostgres
   REVIEWUX-01:
+    - issued_references_test.go#TestReviewComposerCandidatesRoundTripIssuedReferences
     - projection_test.go#TestReviewOfferingTermsUseCourseAndCutoff
   MC-SD-01:
     - school_data_test.go#TestMissingSchoolDataAuthorizationSkipsPersonalSources
